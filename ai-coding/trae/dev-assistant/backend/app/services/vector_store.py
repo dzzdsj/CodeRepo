@@ -22,6 +22,8 @@ class VectorStore(Protocol):
 
     def delete(self, where: dict[str, Any] | None = None, ids: list[str] | None = None) -> None: ...
 
+    def ids(self) -> list[str]: ...
+
 
 def _matches(metadata: dict[str, Any], where: dict[str, Any]) -> bool:
     return all(metadata.get(key) == value for key, value in where.items())
@@ -89,6 +91,9 @@ class MemoryVectorStore:
     def count(self) -> int:
         return len(self._data)
 
+    def ids(self) -> list[str]:
+        return list(self._data.keys())
+
 
 class ChromaVectorStore:
     """Chroma 单节点适配器；chromadb 缺失时由上层标记 index_failed。"""
@@ -146,6 +151,9 @@ class ChromaVectorStore:
             self._collection.delete(ids=[str(chunk_id) for chunk_id in ids])
         if where:
             self._collection.delete(where=where)
+
+    def ids(self) -> list[str]:
+        return list(self._collection.get(include=[])["ids"])
 
 
 _STORES: dict[tuple[str, str], VectorStore] = {}

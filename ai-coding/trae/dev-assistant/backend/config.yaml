@@ -34,5 +34,10 @@ vector_store:
   backend: chroma
   chroma_path: ./.chroma
   collection: dev_assistant_chunks
+scheduler:
+  enabled: true
+  hour: 2
+  minute: 0
+  timezone: Asia/Shanghai
 initial_admin_username: null
 initial_admin_password: null

@@ -25,7 +25,9 @@ def sync_source(db: Session, source_id: int, settings: Settings) -> SyncLog:
     started_at = datetime.now(timezone.utc)
     documents = (
         db.execute(
-            select(Document).where(Document.source_id == source_id).order_by(Document.id.asc())
+            select(Document)
+            .where(Document.source_id == source_id, Document.status != "disabled")
+            .order_by(Document.id.asc())
         )
         .scalars()
         .all()

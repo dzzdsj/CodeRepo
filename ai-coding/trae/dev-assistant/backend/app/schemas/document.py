@@ -68,3 +68,11 @@ class ApiEndpointResponse(BaseModel):
 class ApiEndpointListResponse(BaseModel):
     items: list[ApiEndpointResponse]
     total: int
+
+
+class RebuildResponse(BaseModel):
+    source_id: int
+    rebuilt_cnt: int
+    skipped_cnt: int
+    fail_cnt: int
+    error_msg: str | None

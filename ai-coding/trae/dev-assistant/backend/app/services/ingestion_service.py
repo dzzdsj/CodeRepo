@@ -8,7 +8,7 @@ from app.core.errors import BusinessException
 from app.models.api_endpoint import ApiEndpoint
 from app.models.chunk import Chunk
 from app.models.document import Document
-from app.services import parsers, swagger_parser
+from app.services import parsers, swagger_parser, table_design_parser
 
 STRUCTURED_TYPES = {"json", "yaml", "yml"}
 
@@ -38,6 +38,34 @@ def _build_chunks(
             hit_count=0,
         )
         for index, content in enumerate(contents)
+    ]
+
+
+def _build_table_chunks(
+    document: Document, tables: list[table_design_parser.TableDesign], settings: Settings
+) -> list[Chunk]:
+    return [
+        Chunk(
+            document_id=document.id,
+            chunk_index=index,
+            content=table_design_parser.render_table(table),
+            source_type="upload",
+            source_name=document.file_name,
+            system_name=settings.name,
+            meta={
+                "source_id": document.source_id,
+                "document_id": document.id,
+                "doc_type": "table",
+                "table_name": table.name,
+                "field_count": len(table.fields),
+                "system": settings.name,
+                "file_name": document.file_name,
+                "file_type": document.file_type,
+                "chunk_index": index,
+            },
+            hit_count=0,
+        )
+        for index, table in enumerate(tables)
     ]
 
 
@@ -97,8 +125,12 @@ def parse_document(db: Session, document_id: int, settings: Settings) -> Documen
             chunks, endpoint_records = _parse_swagger(document, settings)
         else:
             text = parsers.extract_text(document.file_path, document.file_type)
-            chunk_contents = parsers.chunk_text(text, document.file_type, settings)
-            chunks = _build_chunks(document, chunk_contents, settings)
+            tables = table_design_parser.parse_tables(text)
+            if tables:
+                chunks = _build_table_chunks(document, tables, settings)
+            else:
+                chunk_contents = parsers.chunk_text(text, document.file_type, settings)
+                chunks = _build_chunks(document, chunk_contents, settings)
     except Exception as exc:
         document.status = "parse_failed"
         db.commit()

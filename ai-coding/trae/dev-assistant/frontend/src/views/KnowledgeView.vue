@@ -5,10 +5,15 @@ import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
   createKnowledgeSource,
+  deleteKnowledgeDocument,
   deleteKnowledgeSource,
+  disableKnowledgeDocument,
+  enableKnowledgeDocument,
   listKnowledgeDocuments,
   listKnowledgeSources,
   listSyncLogs,
+  rebuildKnowledgeSource,
+  runKnowledgeReconciliation,
   triggerKnowledgeSync,
   uploadKnowledgeDocument,
 } from '@/api/knowledge'
@@ -38,6 +43,7 @@ const DOCUMENT_STATUS_LABELS: Record<string, string> = {
   indexed: '已索引',
   index_failed: '索引失败',
   failed: '解析失败',
+  disabled: '已停用',
 }
 const LOG_STATUS_LABELS: Record<string, string> = {
   success: '成功',
@@ -54,6 +60,9 @@ type TagType = 'success' | 'warning' | 'danger' | 'info' | 'primary'
 const sources = ref<KnowledgeSource[]>([])
 const loadingSources = ref(false)
 const syncingSourceId = ref<number | null>(null)
+const rebuildingSourceId = ref<number | null>(null)
+const documentActionId = ref<number | null>(null)
+const reconciling = ref(false)
 
 const documents = ref<KnowledgeDocument[]>([])
 const documentTotal = ref(0)
@@ -147,7 +156,6 @@ function documentStatusTagType(status: string): TagType {
   if (status === 'parsed') return 'warning'
   return 'info'
 }
-
 function documentStatusLabel(status: string) {
   return DOCUMENT_STATUS_LABELS[status] ?? status
 }
@@ -386,6 +394,99 @@ async function handleSync(source: KnowledgeSource) {
   }
 }
 
+// 对账补偿
+async function handleReconcile() {
+  reconciling.value = true
+  try {
+    const result = await runKnowledgeReconciliation()
+    const summary = `重试 ${result.retried_cnt}，恢复 ${result.recovered_cnt}，失败 ${result.fail_cnt}，清理孤儿向量 ${result.orphan_removed}`
+    if (result.fail_cnt > 0) {
+      ElMessage.warning(`对账完成：${summary}`)
+    } else {
+      ElMessage.success(`对账完成：${summary}`)
+    }
+    await Promise.all([loadSources(), loadDocuments()])
+  } catch (error) {
+    ElMessage.error(errorText(error, '对账补偿失败'))
+  } finally {
+    reconciling.value = false
+  }
+}
+
+// 重建索引
+async function handleRebuild(source: KnowledgeSource) {
+  try {
+    await ElMessageBox.confirm(
+      `重建将重新解析并索引「${source.name}」下所有启用文档，期间该知识源向量暂不可用。是否继续？`,
+      '重建索引',
+      { type: 'warning', confirmButtonText: '重建', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+
+  rebuildingSourceId.value = source.id
+  try {
+    const result = await rebuildKnowledgeSource(source.id)
+    const summary = `重建 ${result.rebuilt_cnt}，跳过 ${result.skipped_cnt}，失败 ${result.fail_cnt}`
+    if (result.fail_cnt > 0) {
+      ElMessage.warning(`重建完成：${summary}`)
+    } else {
+      ElMessage.success(`重建完成：${summary}`)
+    }
+    documentSourceId.value = source.id
+    documentPage.value = 1
+    await loadDocuments()
+  } catch (error) {
+    ElMessage.error(errorText(error, '重建索引失败'))
+  } finally {
+    rebuildingSourceId.value = null
+  }
+}
+
+// 文档启停与删除
+async function handleToggleDocument(document: KnowledgeDocument) {
+  const disabling = document.status !== 'disabled'
+  documentActionId.value = document.id
+  try {
+    if (disabling) {
+      await disableKnowledgeDocument(document.id)
+      ElMessage.success(`已停用「${document.file_name}」，向量已清理`)
+    } else {
+      await enableKnowledgeDocument(document.id)
+      ElMessage.success(`已启用「${document.file_name}」并重新入库`)
+    }
+    await loadDocuments()
+  } catch (error) {
+    ElMessage.error(errorText(error, disabling ? '停用文档失败' : '启用文档失败'))
+  } finally {
+    documentActionId.value = null
+  }
+}
+
+async function handleDeleteDocument(document: KnowledgeDocument) {
+  try {
+    await ElMessageBox.confirm(
+      `确认删除文档「${document.file_name}」？将同时清理切片与向量。`,
+      '删除确认',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+
+  documentActionId.value = document.id
+  try {
+    await deleteKnowledgeDocument(document.id)
+    ElMessage.success('文档已删除')
+    await loadDocuments()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除文档失败'))
+  } finally {
+    documentActionId.value = null
+  }
+}
+
 // 同步日志
 const logsVisible = ref(false)
 const logsLoading = ref(false)
@@ -422,6 +523,7 @@ async function loadLogs() {
           <p>维护 github / gitee / dir / upload 四类知识源，并对其中的文档执行同步。</p>
         </div>
         <div class="knowledge-card__actions">
+          <el-button :loading="reconciling" @click="handleReconcile">对账补偿</el-button>
           <el-button :icon="Refresh" :loading="loadingSources" @click="loadSources">
             刷新
           </el-button>
@@ -459,7 +561,7 @@ async function loadLogs() {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="330" fixed="right">
+        <el-table-column label="操作" width="400" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" :icon="Upload" @click="openUploadDialog(row)">
               上传
@@ -471,6 +573,14 @@ async function loadLogs() {
               @click="handleSync(row)"
             >
               同步
+            </el-button>
+            <el-button
+              link
+              type="primary"
+              :loading="rebuildingSourceId === row.id"
+              @click="handleRebuild(row)"
+            >
+              重建
             </el-button>
             <el-button link type="primary" @click="openLogs(row)">日志</el-button>
             <el-button link type="danger" :icon="Delete" @click="handleDelete(row)">
@@ -529,6 +639,26 @@ async function loadLogs() {
         <el-table-column prop="chunk_count" label="切片数" width="90" />
         <el-table-column label="上传时间" width="180">
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="150" fixed="right">
+          <template #default="{ row }">
+            <el-button
+              link
+              type="primary"
+              :loading="documentActionId === row.id"
+              @click="handleToggleDocument(row)"
+            >
+              {{ row.status === 'disabled' ? '启用' : '停用' }}
+            </el-button>
+            <el-button
+              link
+              type="danger"
+              :disabled="documentActionId === row.id"
+              @click="handleDeleteDocument(row)"
+            >
+              删除
+            </el-button>
+          </template>
         </el-table-column>
         <template #empty>
           <el-empty description="暂无文档，可在上方知识源行点击「上传」" />

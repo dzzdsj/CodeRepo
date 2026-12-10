@@ -310,7 +310,7 @@ class Collector(ABC):
 | Word | `WordParser`（python-docx） | 段落 + 512 token 块 |
 | Excel | `ExcelParser`（openpyxl） | 按 sheet + 行块，保留表头 |
 | Swagger/OpenAPI | `SwaggerParser` | 按接口粒度切分文本 + 写 `api_endpoints` |
-| 表设计文档 | `TableDesignParser` | 按表切分，结构化保留表名/字段/注释 |
+| 表设计文档 | `TableDesignParser` | 按表切分，结构化保留表名/字段/注释（支持 SQL DDL 与 Markdown 字段表） |
 
 **Swagger 解析产出**：
 
@@ -339,10 +339,11 @@ SyncService.sync(source_id):
 
 1. 先写 MySQL：`documents` / `chunks` / `api_endpoints` 在单个事务内提交；`chunks` 只存正文与元数据，不含向量列。
 2. 再 upsert Chroma：`collection.upsert(ids=[str(chunk_id)], embeddings=[...], documents=[chunk_content], metadatas=[{source_id, document_id, doc_type, system, path, chunk_index}])`，即 `id=chunk_id 字符串`、`document=切片正文`。
-3. 失败补偿：Chroma 写入失败时把 `documents.status` 置为 `index_failed`，MySQL 已提交的切片元数据回滚代价高，故不回滚；由补偿任务按状态重试（见第 11 节对账项与 task.md M1-14）。
+3. 失败补偿：Chroma 写入失败时把 `documents.status` 置为 `index_failed`，MySQL 已提交的切片元数据回滚代价高，故不回滚；由补偿任务按状态重试（见第 11 节对账项与 task.md M1-14）。补偿在每日调度任务末尾自动执行，也可通过 `POST /knowledge/reconciliation` 手动触发，返回重试/恢复/失败数与孤儿向量清理数量。
 4. 删除文档：MySQL 按外键级联清理 `chunks` / `api_endpoints`，同时调用 Chroma 按 `where={"document_id": ...}` 删除对应向量。
+5. 停用/启用文档：停用仅删除该文档向量并置 `status=disabled`，切片保留；启用时按已有切片重新索引，无切片则先解析再索引。
 
-**调度**：APScheduler，默认每日 02:00 全量扫描各知识源（增量判定），支持管理员手动触发。
+**调度**：APScheduler，默认每日 02:00 全量扫描各知识源（增量判定），支持管理员手动触发。配置项 `scheduler.enabled / hour / minute / timezone`，可由 `APP__SCHEDULER__*` 环境变量覆盖；仅当 `enabled=true` 时应用启动阶段注册每日任务，退出时停止调度器。
 
 **失败隔离**：单个文件解析失败记录到 `sync_logs`，不中断整批；单个知识源失败不影响其他知识源。
 

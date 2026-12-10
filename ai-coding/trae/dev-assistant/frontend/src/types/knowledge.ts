@@ -58,3 +58,19 @@ export interface SyncLog {
   started_at: string
   finished_at: string
 }
+
+export interface RebuildResult {
+  source_id: number
+  rebuilt_cnt: number
+  skipped_cnt: number
+  fail_cnt: number
+  error_msg: string | null
+}
+
+export interface ReconcileResult {
+  retried_cnt: number
+  recovered_cnt: number
+  fail_cnt: number
+  orphan_removed: number
+  error_msg: string | null
+}

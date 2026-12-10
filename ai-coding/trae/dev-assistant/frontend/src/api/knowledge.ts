@@ -3,6 +3,8 @@ import type {
   KnowledgeDocumentList,
   KnowledgeSource,
   KnowledgeSourcePayload,
+  RebuildResult,
+  ReconcileResult,
   SyncLog,
 } from '@/types/knowledge'
 
@@ -64,4 +66,40 @@ export function listKnowledgeDocuments(
   return request<KnowledgeDocumentList>(
     `/api/v1/knowledge/documents?${search.toString()}`,
   )
+}
+
+export function rebuildKnowledgeSource(sourceId: number): Promise<RebuildResult> {
+  return request<RebuildResult>(`/api/v1/knowledge/sources/${sourceId}/rebuild`, {
+    method: 'POST',
+  })
+}
+
+export function disableKnowledgeDocument(
+  documentId: number,
+): Promise<KnowledgeDocument> {
+  return request<KnowledgeDocument>(
+    `/api/v1/knowledge/documents/${documentId}/disable`,
+    { method: 'POST' },
+  )
+}
+
+export function enableKnowledgeDocument(
+  documentId: number,
+): Promise<KnowledgeDocument> {
+  return request<KnowledgeDocument>(
+    `/api/v1/knowledge/documents/${documentId}/enable`,
+    { method: 'POST' },
+  )
+}
+
+export function deleteKnowledgeDocument(documentId: number): Promise<null> {
+  return request<null>(`/api/v1/knowledge/documents/${documentId}`, {
+    method: 'DELETE',
+  })
+}
+
+export function runKnowledgeReconciliation(): Promise<ReconcileResult> {
+  return request<ReconcileResult>('/api/v1/knowledge/reconciliation', {
+    method: 'POST',
+  })
 }

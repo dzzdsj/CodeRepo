@@ -12,6 +12,7 @@ from app.db.base import Base
 from app.db.session import SessionLocal, get_engine
 from app.models.user import User
 from app.schemas.auth import UserCreate
+from app.services import scheduler_service
 from app.services.auth_service import create_user, get_user_by_username
 
 
@@ -38,7 +39,11 @@ def ensure_initial_admin() -> None:
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=get_engine())
     ensure_initial_admin()
-    yield
+    scheduler_service.start_scheduler()
+    try:
+        yield
+    finally:
+        scheduler_service.stop_scheduler()
 
 
 def create_app() -> FastAPI:

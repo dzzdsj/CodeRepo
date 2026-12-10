@@ -59,6 +59,13 @@ class VectorStoreSettings(BaseModel):
     collection: str = "dev_assistant_chunks"
 
 
+class SchedulerSettings(BaseModel):
+    enabled: bool = False
+    hour: int = Field(default=2, ge=0, le=23)
+    minute: int = Field(default=0, ge=0, le=59)
+    timezone: str = "Asia/Shanghai"
+
+
 class Settings(BaseSettings):
     name: str = "dev-assistant"
     version: str = "0.1.0"
@@ -70,6 +77,7 @@ class Settings(BaseSettings):
     parser: ParserSettings = Field(default_factory=ParserSettings)
     provider: ProviderSettings = Field(default_factory=ProviderSettings)
     vector_store: VectorStoreSettings = Field(default_factory=VectorStoreSettings)
+    scheduler: SchedulerSettings = Field(default_factory=SchedulerSettings)
     initial_admin_username: str | None = None
     initial_admin_password: str | None = None
 

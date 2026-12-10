@@ -13,7 +13,7 @@ from app.services.vector_store import get_vector_store
 
 def _chunk_metadata(chunk: Chunk) -> dict[str, Any]:
     meta = chunk.meta or {}
-    return {
+    metadata = {
         "source_id": meta.get("source_id"),
         "document_id": chunk.document_id,
         "doc_type": meta.get("doc_type"),
@@ -21,6 +21,9 @@ def _chunk_metadata(chunk: Chunk) -> dict[str, Any]:
         "file_name": meta.get("file_name"),
         "chunk_index": chunk.chunk_index,
     }
+    if meta.get("table_name"):
+        metadata["table_name"] = meta["table_name"]
+    return metadata
 
 
 def index_document(db: Session, document_id: int, settings: Settings) -> Document:
