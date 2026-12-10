@@ -1,0 +1,104 @@
+import os
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+    YamlConfigSettingsSource,
+)
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG_FILE = BACKEND_DIR / "config.yaml"
+
+
+class ServerSettings(BaseModel):
+    host: str = "0.0.0.0"
+    port: int = 8000
+
+
+class SecuritySettings(BaseModel):
+    secret_key: str = "dev-secret-change-me-please-use-32-bytes-at-least-2026"
+    algorithm: str = "HS256"
+    access_token_expire_minutes: int = 120
+
+
+class StorageSettings(BaseModel):
+    upload_dir: str = "./uploads"
+    max_upload_size_mb: int = 50
+    allowed_extensions: list[str] = [
+        ".md",
+        ".markdown",
+        ".txt",
+        ".pdf",
+        ".docx",
+        ".xlsx",
+        ".json",
+        ".yaml",
+        ".yml",
+    ]
+
+
+class ParserSettings(BaseModel):
+    chunk_size: int = 1000
+    chunk_overlap: int = 200
+
+
+class ProviderSettings(BaseModel):
+    embedding_provider: str = "mock"
+    embedding_model: str = "mock-embedding"
+    embedding_dim: int = 64
+    embedding_batch_size: int = 32
+
+
+class VectorStoreSettings(BaseModel):
+    backend: str = "memory"
+    chroma_path: str = "./.chroma"
+    collection: str = "dev_assistant_chunks"
+
+
+class Settings(BaseSettings):
+    name: str = "dev-assistant"
+    version: str = "0.1.0"
+    environment: str = "development"
+    server: ServerSettings = Field(default_factory=ServerSettings)
+    database_url: str = "sqlite:///./dev_assistant.db"
+    security: SecuritySettings = Field(default_factory=SecuritySettings)
+    storage: StorageSettings = Field(default_factory=StorageSettings)
+    parser: ParserSettings = Field(default_factory=ParserSettings)
+    provider: ProviderSettings = Field(default_factory=ProviderSettings)
+    vector_store: VectorStoreSettings = Field(default_factory=VectorStoreSettings)
+    initial_admin_username: str | None = None
+    initial_admin_password: str | None = None
+
+    model_config = SettingsConfigDict(
+        env_prefix="APP__",
+        env_nested_delimiter="__",
+        extra="ignore",
+    )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        config_file = Path(os.getenv("APP_CONFIG_FILE", DEFAULT_CONFIG_FILE))
+        yaml_settings = YamlConfigSettingsSource(settings_cls, yaml_file=config_file)
+        return (
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            yaml_settings,
+            file_secret_settings,
+        )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

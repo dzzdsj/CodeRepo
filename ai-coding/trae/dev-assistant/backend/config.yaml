@@ -1,0 +1,38 @@
+name: dev-assistant
+version: 0.1.0
+environment: development
+server:
+  host: 0.0.0.0
+  port: 8000
+database_url: sqlite:///./dev_assistant.db
+security:
+  secret_key: dev-secret-change-me-please-use-32-bytes-at-least-2026
+  algorithm: HS256
+  access_token_expire_minutes: 120
+storage:
+  upload_dir: ./uploads
+  max_upload_size_mb: 50
+  allowed_extensions:
+    - .md
+    - .markdown
+    - .txt
+    - .pdf
+    - .docx
+    - .xlsx
+    - .json
+    - .yaml
+    - .yml
+parser:
+  chunk_size: 1000
+  chunk_overlap: 200
+provider:
+  embedding_provider: mock
+  embedding_model: mock-embedding
+  embedding_dim: 64
+  embedding_batch_size: 32
+vector_store:
+  backend: chroma
+  chroma_path: ./.chroma
+  collection: dev_assistant_chunks
+initial_admin_username: null
+initial_admin_password: null
