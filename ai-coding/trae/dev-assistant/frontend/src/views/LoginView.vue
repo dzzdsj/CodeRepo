@@ -1,5 +1,55 @@
 <script setup lang="ts">
+import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import { reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+
+import { login } from '@/api/auth'
 import AppLogo from '@/components/AppLogo.vue'
+import { useAuthStore } from '@/stores/auth'
+
+const router = useRouter()
+const route = useRoute()
+const authStore = useAuthStore()
+
+const formRef = ref<FormInstance>()
+const form = reactive({
+  username: '',
+  password: '',
+})
+const rules: FormRules = {
+  username: [{ required: true, message: '请输入账号', trigger: 'blur' }],
+  password: [
+    { required: true, message: '请输入密码', trigger: 'blur' },
+    { min: 8, message: '密码至少 8 位', trigger: 'blur' },
+  ],
+}
+const submitting = ref(false)
+const errorMessage = ref('')
+
+async function handleSubmit() {
+  if (!formRef.value) {
+    return
+  }
+  const valid = await formRef.value.validate().catch(() => false)
+  if (!valid) {
+    return
+  }
+
+  submitting.value = true
+  errorMessage.value = ''
+  try {
+    const result = await login(form.username.trim(), form.password)
+    authStore.setToken(result.access_token)
+    ElMessage.success(`欢迎回来，${result.user.username}`)
+    const redirect =
+      typeof route.query.redirect === 'string' ? route.query.redirect : '/chat'
+    await router.replace(redirect)
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '登录失败'
+  } finally {
+    submitting.value = false
+  }
+}
 </script>
 
 <template>
@@ -10,21 +60,44 @@ import AppLogo from '@/components/AppLogo.vue'
         <h1>欢迎回来</h1>
         <p>登录后使用研发知识与联调工作台</p>
       </div>
+
       <el-alert
-        title="认证接口待接入（M1-01），当前暂不支持登录。"
-        type="info"
+        v-if="errorMessage"
+        :title="errorMessage"
+        type="error"
         :closable="false"
         show-icon
+        class="login-card__alert"
       />
-      <el-form label-position="top" class="login-form">
-        <el-form-item label="账号">
-          <el-input placeholder="请输入账号" disabled />
+
+      <el-form
+        ref="formRef"
+        :model="form"
+        :rules="rules"
+        label-position="top"
+        class="login-form"
+        @submit.prevent="handleSubmit"
+      >
+        <el-form-item label="账号" prop="username">
+          <el-input v-model="form.username" placeholder="请输入账号" autocomplete="username" />
         </el-form-item>
-        <el-form-item label="密码">
-          <el-input type="password" placeholder="请输入密码" disabled />
+        <el-form-item label="密码" prop="password">
+          <el-input
+            v-model="form.password"
+            type="password"
+            placeholder="请输入密码"
+            show-password
+            autocomplete="current-password"
+            @keyup.enter="handleSubmit"
+          />
         </el-form-item>
-        <el-button type="primary" class="login-form__submit" disabled>
-          登录（待接入）
+        <el-button
+          type="primary"
+          native-type="submit"
+          class="login-form__submit"
+          :loading="submitting"
+        >
+          登录
         </el-button>
       </el-form>
     </section>
@@ -65,8 +138,12 @@ import AppLogo from '@/components/AppLogo.vue'
   font-size: 14px;
 }
 
+.login-card__alert {
+  margin-bottom: 16px;
+}
+
 .login-form {
-  margin-top: 28px;
+  margin-top: 8px;
 }
 
 .login-form__submit {

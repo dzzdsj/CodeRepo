@@ -222,3 +222,64 @@ def test_upload_can_attach_source(client, db_session, tmp_path):
     )
     assert invalid.status_code == 404
     assert invalid.json()["code"] == 40401
+
+
+def test_sync_logs_are_listed_newest_first(client, db_session, tmp_path):
+    add_admin(db_session)
+    source = add_source(db_session)
+    path = tmp_path / "a.md"
+    path.write_text("# A\n\n内容 A", encoding="utf-8")
+    add_document(db_session, source.id, path)
+    headers = auth_headers(client)
+
+    client.post(f"/api/v1/knowledge/sources/{source.id}/sync", headers=headers)
+    client.post(f"/api/v1/knowledge/sources/{source.id}/sync", headers=headers)
+
+    response = client.get(
+        f"/api/v1/knowledge/sources/{source.id}/sync-logs", headers=headers
+    )
+    assert response.status_code == 200
+    logs = response.json()["data"]
+    assert len(logs) == 2
+    assert logs[0]["id"] > logs[1]["id"]
+    assert logs[0]["skipped_cnt"] == 1
+    assert logs[0]["success_cnt"] == 0
+    assert logs[1]["success_cnt"] == 1
+    assert logs[0]["status"] == "success"
+
+    limited = client.get(
+        f"/api/v1/knowledge/sources/{source.id}/sync-logs?limit=1", headers=headers
+    )
+    assert len(limited.json()["data"]) == 1
+
+
+def test_sync_logs_missing_source_returns_404(client, db_session):
+    add_admin(db_session)
+    response = client.get(
+        "/api/v1/knowledge/sources/999/sync-logs", headers=auth_headers(client)
+    )
+    assert response.status_code == 404
+    assert response.json()["code"] == 40401
+
+
+def test_sync_logs_require_admin(client, db_session):
+    add_admin(db_session)
+    source = add_source(db_session)
+    normal_user = User(
+        username="normal",
+        password_hash=hash_password("password123"),
+        role="user",
+        status="active",
+    )
+    db_session.add(normal_user)
+    db_session.commit()
+
+    token = client.post(
+        "/api/v1/auth/login", json={"username": "normal", "password": "password123"}
+    ).json()["data"]["access_token"]
+    response = client.get(
+        f"/api/v1/knowledge/sources/{source.id}/sync-logs",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 403
+    assert response.json()["code"] == 40301

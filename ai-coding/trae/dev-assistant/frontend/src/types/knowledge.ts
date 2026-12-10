@@ -4,6 +4,8 @@ export interface ApiResponse<T> {
   data: T
 }
 
+export type KnowledgeSourceType = 'github' | 'gitee' | 'dir' | 'upload'
+
 export interface KnowledgeSourceConfig {
   source_type: string
   [key: string]: unknown
@@ -16,4 +18,43 @@ export interface KnowledgeSource {
   config: KnowledgeSourceConfig
   status: string
   created_by: number | null
+}
+
+export interface KnowledgeSourcePayload {
+  name: string
+  source_type: KnowledgeSourceType
+  config: KnowledgeSourceConfig
+  status?: 'active' | 'inactive'
+}
+
+export interface KnowledgeDocument {
+  id: number
+  source_id: number | null
+  file_name: string
+  file_path: string
+  file_type: string
+  content_hash: string
+  status: string
+  chunk_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface KnowledgeDocumentList {
+  items: KnowledgeDocument[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export interface SyncLog {
+  id: number
+  source_id: number
+  status: string
+  success_cnt: number
+  fail_cnt: number
+  skipped_cnt: number
+  error_msg: string | null
+  started_at: string
+  finished_at: string
 }
