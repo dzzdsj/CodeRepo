@@ -45,27 +45,51 @@ export async function streamChatMessage(
   handlers: ChatStreamHandlers,
   signal?: AbortSignal,
 ): Promise<void> {
+  const response = await openStream(
+    `/api/v1/chat/sessions/${sessionId}/messages:stream`,
+    JSON.stringify({ question }),
+    signal,
+  )
+  await consumeStream(response, handlers)
+}
+
+/** 用原问题重新生成指定助手消息，事件格式与首次问答一致。 */
+export async function retryChatMessage(
+  messageId: number,
+  handlers: ChatStreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await openStream(
+    `/api/v1/chat/messages/${messageId}:retry`,
+    undefined,
+    signal,
+  )
+  await consumeStream(response, handlers)
+}
+
+async function openStream(
+  url: string,
+  body: string | undefined,
+  signal?: AbortSignal,
+): Promise<Response> {
   const authStore = useAuthStore()
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (authStore.token) {
     headers.Authorization = `Bearer ${authStore.token}`
   }
 
-  const response = await fetch(
-    `/api/v1/chat/sessions/${sessionId}/messages:stream`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ question }),
-      signal,
-    },
-  )
-
+  const response = await fetch(url, { method: 'POST', headers, body, signal })
   if (!response.ok || !response.body) {
-    const body = (await response.json().catch(() => null)) as ApiResponse<unknown> | null
-    throw new Error(body?.msg || `请求失败（HTTP ${response.status}）`)
+    const payload = (await response.json().catch(() => null)) as ApiResponse<unknown> | null
+    throw new Error(payload?.msg || `请求失败（HTTP ${response.status}）`)
   }
+  return response
+}
 
+async function consumeStream(
+  response: Response,
+  handlers: ChatStreamHandlers,
+): Promise<void> {
   const dispatch = (block: string) => {
     const payload = block
       .split('\n')
@@ -100,6 +124,9 @@ export async function streamChatMessage(
     }
   }
 
+  if (!response.body) {
+    return
+  }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''

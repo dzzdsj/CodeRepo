@@ -15,6 +15,7 @@ from app.main import app
 from app.models.chunk import Chunk
 from app.models.document import Document
 from app.models.message import Message
+from app.models.message_citation import MessageCitation
 from app.models.session import ChatSession
 from app.models.user import User
 from app.services import indexing_service
@@ -516,3 +517,274 @@ def test_stream_degrades_on_idle_timeout(client, db_session, monkeypatch):
     assert any(event.get("degraded") for event in events)
     token_text = "".join(event.get("token", "") for event in events)
     assert chat_service.DEGRADED_NOTICE in token_text
+
+
+def _seed_messages(session, session_id: int, contents: list[tuple[str, str]]) -> list[Message]:
+    messages = [
+        Message(session_id=session_id, role=role, content=content)
+        for role, content in contents
+    ]
+    session.add_all(messages)
+    session.commit()
+    for message in messages:
+        session.refresh(message)
+    return messages
+
+
+def _retry_events(client, message_id: int) -> tuple[int, list[dict]]:
+    with client.stream(
+        "POST",
+        f"/api/v1/chat/messages/{message_id}:retry",
+        headers=auth_headers(client),
+    ) as response:
+        status_code = response.status_code
+        body = consume_sse(response)
+    events = [
+        json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: ")
+    ]
+    return status_code, events
+
+
+def test_retry_regenerates_answer_and_citations(client, db_session, monkeypatch):
+    from app.providers.base import MockChatProvider
+    from app.services import chat_service
+
+    add_user(db_session)
+    add_indexed_document(db_session, get_settings(), chunks=["登录接口使用 JWT 鉴权"])
+    session_id = client.post(
+        "/api/v1/chat/sessions", headers=auth_headers(client)
+    ).json()["data"]["id"]
+    _, assistant = _seed_messages(
+        db_session,
+        session_id,
+        [("user", "登录接口"), ("assistant", chat_service.DEGRADED_NOTICE)],
+    )
+    chunk = db_session.query(Chunk).first()
+    db_session.add(
+        MessageCitation(message_id=assistant.id, chunk_id=chunk.id, ref_no=9)
+    )
+    db_session.commit()
+
+    monkeypatch.setattr(
+        chat_service,
+        "get_chat_provider",
+        lambda settings: MockChatProvider(response="根据 [1] 的内容，登录需要 JWT 鉴权。"),
+    )
+
+    status_code, events = _retry_events(client, assistant.id)
+
+    assert status_code == 200
+    assert any("token" in event for event in events)
+    assert events[-1].get("done") is True
+
+    db_session.expire_all()
+    messages = (
+        db_session.query(Message)
+        .filter(Message.session_id == session_id)
+        .order_by(Message.id.asc())
+        .all()
+    )
+    assert [message.role for message in messages] == ["user", "assistant"]
+    assert messages[1].id == assistant.id
+    assert messages[1].content == "根据 [1] 的内容，登录需要 JWT 鉴权。"
+
+    citations = (
+        db_session.query(MessageCitation)
+        .filter(MessageCitation.message_id == assistant.id)
+        .all()
+    )
+    assert [(item.ref_no, item.chunk_id) for item in citations] == [(1, chunk.id)]
+
+
+def test_retry_uses_preceding_question_and_history(client, db_session, monkeypatch):
+    from app.providers.base import MockChatProvider
+    from app.services import chat_service, retrieval_service
+
+    add_user(db_session)
+    session_id = client.post(
+        "/api/v1/chat/sessions", headers=auth_headers(client)
+    ).json()["data"]["id"]
+    messages = _seed_messages(
+        db_session,
+        session_id,
+        [
+            ("user", "介绍一下登录接口"),
+            ("assistant", "登录接口使用 JWT 鉴权。"),
+            ("user", "它怎么调用？"),
+            ("assistant", "使用 POST 调用。"),
+        ],
+    )
+    captured: dict[str, object] = {}
+
+    async def fake_rewrite(settings, question, history):
+        captured["question"] = question
+        captured["history"] = history
+        return question
+
+    def fake_retrieve(db, settings, query, top_k=None, filters=None):
+        captured["query"] = query
+        return type(
+            "Outcome", (), {"fallback": True, "message": "未找到相关内容", "related": []}
+        )()
+
+    monkeypatch.setattr(chat_service, "rewrite_question", fake_rewrite)
+    monkeypatch.setattr(retrieval_service, "retrieve", fake_retrieve)
+    monkeypatch.setattr(
+        chat_service,
+        "get_chat_provider",
+        lambda settings: MockChatProvider(response="unused"),
+    )
+
+    _retry_events(client, messages[-1].id)
+
+    assert captured["question"] == "它怎么调用？"
+    assert captured["query"] == "它怎么调用？"
+    assert captured["history"] == [
+        {"role": "user", "content": "介绍一下登录接口"},
+        {"role": "assistant", "content": "登录接口使用 JWT 鉴权。"},
+    ]
+
+
+def test_retry_rejects_user_message(client, db_session):
+    add_user(db_session)
+    session_id = client.post(
+        "/api/v1/chat/sessions", headers=auth_headers(client)
+    ).json()["data"]["id"]
+    user_message, _ = _seed_messages(
+        db_session, session_id, [("user", "登录接口"), ("assistant", "回答")]
+    )
+
+    response = client.post(
+        f"/api/v1/chat/messages/{user_message.id}:retry", headers=auth_headers(client)
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 40002
+
+
+def test_retry_missing_message_returns_404(client, db_session):
+    add_user(db_session)
+
+    response = client.post(
+        "/api/v1/chat/messages/99999:retry", headers=auth_headers(client)
+    )
+
+    assert response.status_code == 404
+    assert response.json()["code"] == 40401
+
+
+def test_retry_forbidden_for_other_user(client, db_session):
+    owner = add_user(db_session)
+    add_user(db_session, username="bob", role="user")
+    session_id = client.post(
+        "/api/v1/chat/sessions", headers=auth_headers(client, username=owner.username)
+    ).json()["data"]["id"]
+    _, assistant = _seed_messages(
+        db_session, session_id, [("user", "登录接口"), ("assistant", "回答")]
+    )
+
+    with client.stream(
+        "POST",
+        f"/api/v1/chat/messages/{assistant.id}:retry",
+        headers=auth_headers(client, username="bob"),
+    ) as response:
+        assert response.status_code == 403
+
+
+class CapturingStreamProvider:
+    def __init__(self, response: str = "答案 [1]"):
+        self.response = response
+        self.messages: list[dict] | None = None
+
+    async def chat(self, messages, **opts) -> str:
+        return "unused"
+
+    async def chat_stream(self, messages, **opts):
+        self.messages = messages
+        yield self.response
+
+
+def test_stream_prompt_contains_retrieved_context(client, db_session, monkeypatch):
+    from app.services import chat_service
+
+    add_user(db_session)
+    add_indexed_document(db_session, get_settings(), chunks=["登录接口使用 JWT 鉴权"])
+    session_id = client.post(
+        "/api/v1/chat/sessions", headers=auth_headers(client)
+    ).json()["data"]["id"]
+    provider = CapturingStreamProvider()
+    monkeypatch.setattr(chat_service, "get_chat_provider", lambda settings: provider)
+
+    _stream_events(client, session_id, "登录接口")
+
+    assert provider.messages is not None
+    prompt = provider.messages[-1]["content"]
+    assert "资料上下文" in prompt
+    assert "登录接口使用 JWT 鉴权" in prompt
+
+
+def test_partial_answer_persisted_when_client_stops(client, db_session, monkeypatch):
+    from app.providers.base import MockChatProvider
+    from app.services import chat_service, session_service
+
+    user = add_user(db_session)
+    add_indexed_document(db_session, get_settings(), chunks=["登录接口使用 JWT 鉴权"])
+    chat_session = session_service.create_session(db_session, user.id)
+    monkeypatch.setattr(
+        chat_service,
+        "get_chat_provider",
+        lambda settings: MockChatProvider(response="根据 [1] 的内容作答。"),
+    )
+
+    async def first_token_then_close() -> dict:
+        generator = chat_service.stream_answer(
+            db_session, get_settings(), chat_session, user, "登录接口"
+        )
+        first = await generator.__anext__()
+        await generator.aclose()
+        return first
+
+    first = asyncio.run(first_token_then_close())
+    assert "token" in first
+
+    db_session.expire_all()
+    messages = (
+        db_session.query(Message)
+        .filter(Message.session_id == chat_session.id)
+        .order_by(Message.id.asc())
+        .all()
+    )
+    assert [message.role for message in messages] == ["user", "assistant"]
+    answer = messages[1].content
+    assert answer.endswith(chat_service.INTERRUPTED_SUFFIX)
+    assert answer.startswith("根据")
+
+
+def test_retry_partial_answer_replaces_interrupted_content(client, db_session, monkeypatch):
+    from app.providers.base import MockChatProvider
+    from app.services import chat_service
+
+    add_user(db_session)
+    add_indexed_document(db_session, get_settings(), chunks=["登录接口使用 JWT 鉴权"])
+    session_id = client.post(
+        "/api/v1/chat/sessions", headers=auth_headers(client)
+    ).json()["data"]["id"]
+    _, assistant = _seed_messages(
+        db_session,
+        session_id,
+        [("user", "登录接口"), ("assistant", f"根据 [1]{chat_service.INTERRUPTED_SUFFIX}")],
+    )
+    monkeypatch.setattr(
+        chat_service,
+        "get_chat_provider",
+        lambda settings: MockChatProvider(response="完整回答 [1]"),
+    )
+
+    status_code, events = _retry_events(client, assistant.id)
+
+    assert status_code == 200
+    assert any("token" in event for event in events)
+    db_session.expire_all()
+    updated = db_session.get(Message, assistant.id)
+    assert updated is not None
+    assert updated.content == "完整回答 [1]"

@@ -7,6 +7,7 @@ import {
   EditPen,
   Plus,
   Promotion,
+  RefreshRight,
   VideoPause,
 } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -18,6 +19,7 @@ import {
   deleteChatSession,
   listChatMessages,
   listChatSessions,
+  retryChatMessage,
   streamChatMessage,
 } from '@/api/chat'
 import { submitMessageFeedback } from '@/api/feedback'
@@ -270,6 +272,9 @@ async function handleSend() {
       if (!assistant.content) {
         assistant.content = `回答失败：${streamError}`
       }
+      if (!question.value) {
+        question.value = text
+      }
       ElMessage.error(streamError)
       await reloadAfterStream(sessionId)
     } else {
@@ -280,6 +285,73 @@ async function handleSend() {
 
 function stopStreaming() {
   abortController?.abort()
+}
+
+async function retryMessage(message: ChatMessage) {
+  if (sending.value || message.id <= 0 || activeSessionId.value === null) {
+    return
+  }
+  const sessionId = activeSessionId.value
+  const originalContent = message.content
+  const originalCitations = message.citations
+  errorNotice.value = ''
+  degradedNotice.value = ''
+  sending.value = true
+  message.content = ''
+  message.citations = []
+
+  const controller = new AbortController()
+  abortController = controller
+  let streamError = ''
+  try {
+    await retryChatMessage(
+      message.id,
+      {
+        onToken(token) {
+          message.content += token
+          void scrollToBottom()
+        },
+        onCitations(citations) {
+          message.citations = citations
+        },
+        onDegraded(text, replace) {
+          degradedNotice.value = text
+          if (replace) {
+            message.content = ''
+          }
+        },
+        onError(text) {
+          streamError = text
+        },
+      },
+      controller.signal,
+    )
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      streamError = errorMessage(error)
+    }
+  } finally {
+    const aborted = controller.signal.aborted
+    abortController = null
+    sending.value = false
+    if (aborted) {
+      // 停止后后端已落库部分回答，保留本地内容，下次刷新即可同步
+      if (!message.content) {
+        message.content = originalContent
+        message.citations = originalCitations
+      }
+      ElMessage.info('已停止生成')
+      await refreshSessions()
+    } else if (streamError) {
+      message.content = originalContent
+      message.citations = originalCitations
+      errorNotice.value = streamError
+      ElMessage.error(streamError)
+      await reloadAfterStream(sessionId)
+    } else {
+      await reloadAfterStream(sessionId)
+    }
+  }
 }
 
 function handleMessageClick(event: MouseEvent, message: ChatMessage) {
@@ -498,6 +570,15 @@ onMounted(async () => {
             v-if="message.role === 'assistant' && message.id > 0"
             class="feedback-actions"
           >
+            <button
+              type="button"
+              class="feedback-action"
+              :disabled="sending"
+              @click="retryMessage(message)"
+            >
+              <el-icon><RefreshRight /></el-icon>
+              重新生成
+            </button>
             <button
               type="button"
               class="feedback-action"
@@ -972,6 +1053,11 @@ onMounted(async () => {
 .feedback-action:hover {
   background: #f4f7ff;
   color: #315efb;
+}
+
+.feedback-action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .feedback-action.is-active {

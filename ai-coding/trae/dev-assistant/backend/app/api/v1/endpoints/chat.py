@@ -142,3 +142,24 @@ async def stream_messages(
             yield f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@router.post("/messages/{message_id}:retry")
+async def retry_message(
+    message_id: int,
+    current_user: CurrentUser,
+    settings: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    message = chat_service.get_retry_message(db, message_id, current_user)
+    chat_session = session_service.get_session_for_user(db, message.session_id, current_user)
+
+    async def event_generator():
+        try:
+            async for event in chat_service.retry_answer(db, settings, chat_session, message):
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            yield f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
