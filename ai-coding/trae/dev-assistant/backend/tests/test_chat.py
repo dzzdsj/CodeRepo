@@ -414,3 +414,105 @@ def test_stream_uses_rewritten_question_for_retrieval(client, db_session, monkey
         consume_sse(response)
 
     assert captured["query"] == "登录接口如何调用？"
+
+
+class BrokenStreamProvider:
+    async def chat(self, *args, **kwargs):
+        return "unused"
+
+    async def chat_stream(self, *args, **kwargs):
+        raise RuntimeError("model down")
+        yield ""
+
+
+class HangingStreamProvider:
+    async def chat(self, *args, **kwargs):
+        return "unused"
+
+    async def chat_stream(self, *args, **kwargs):
+        await asyncio.sleep(1)
+        yield "late"
+
+
+def _stream_events(client, session_id: int, question: str) -> list[dict]:
+    with client.stream(
+        "POST",
+        f"/api/v1/chat/sessions/{session_id}/messages:stream",
+        headers=auth_headers(client),
+        json={"question": question},
+    ) as response:
+        body = consume_sse(response)
+    return [
+        json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: ")
+    ]
+
+
+def test_rewrite_question_timeout_falls_back(monkeypatch):
+    from app.services import chat_service
+
+    class SlowProvider:
+        async def chat(self, *args, **kwargs):
+            await asyncio.sleep(0.5)
+
+    monkeypatch.setattr(chat_service, "get_chat_provider", lambda settings: SlowProvider())
+    settings = get_settings()
+    original = settings.provider.timeout
+    settings.provider.timeout = 0.02
+    try:
+        result = asyncio.run(
+            chat_service.rewrite_question(settings, "它怎么调用？", HISTORY)
+        )
+    finally:
+        settings.provider.timeout = original
+    assert result == "它怎么调用？"
+
+
+def test_stream_degrades_when_model_raises(client, db_session, monkeypatch):
+    from app.services import chat_service
+
+    add_user(db_session)
+    add_indexed_document(db_session, get_settings(), chunks=["登录接口使用 JWT 鉴权"])
+    session_id = client.post(
+        "/api/v1/chat/sessions", headers=auth_headers(client)
+    ).json()["data"]["id"]
+    monkeypatch.setattr(
+        chat_service, "get_chat_provider", lambda settings: BrokenStreamProvider()
+    )
+
+    events = _stream_events(client, session_id, "登录接口")
+
+    assert any(event.get("degraded") for event in events)
+    token_text = "".join(event.get("token", "") for event in events)
+    assert chat_service.DEGRADED_NOTICE in token_text
+    assert "登录接口使用 JWT 鉴权" in token_text
+
+    history = client.get(
+        f"/api/v1/chat/sessions/{session_id}/messages", headers=auth_headers(client)
+    ).json()["data"]["items"]
+    assistant = [item for item in history if item["role"] == "assistant"][-1]
+    assert assistant["content"].startswith(chat_service.DEGRADED_NOTICE)
+    assert assistant["citations"]
+
+
+def test_stream_degrades_on_idle_timeout(client, db_session, monkeypatch):
+    from app.services import chat_service
+
+    add_user(db_session)
+    add_indexed_document(db_session, get_settings(), chunks=["登录接口使用 JWT 鉴权"])
+    session_id = client.post(
+        "/api/v1/chat/sessions", headers=auth_headers(client)
+    ).json()["data"]["id"]
+    monkeypatch.setattr(
+        chat_service, "get_chat_provider", lambda settings: HangingStreamProvider()
+    )
+    settings = get_settings()
+    original = settings.provider.timeout
+    settings.provider.timeout = 0.05
+    try:
+        events = _stream_events(client, session_id, "登录接口")
+    finally:
+        settings.provider.timeout = original
+
+    assert any(event.get("degraded") for event in events)
+    token_text = "".join(event.get("token", "") for event in events)
+    assert chat_service.DEGRADED_NOTICE in token_text

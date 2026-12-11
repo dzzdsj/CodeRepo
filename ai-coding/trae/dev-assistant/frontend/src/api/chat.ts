@@ -33,6 +33,7 @@ export function listChatMessages(sessionId: number): Promise<ChatMessageList> {
 export interface ChatStreamHandlers {
   onToken: (token: string) => void
   onCitations?: (citations: StreamCitation[]) => void
+  onDegraded?: (message: string, replace: boolean) => void
   onDone?: () => void
   onError?: (message: string) => void
 }
@@ -77,10 +78,18 @@ export async function streamChatMessage(
     const event = JSON.parse(payload) as {
       token?: string
       citations?: StreamCitation[]
+      degraded?: boolean
+      message?: string
+      replace?: boolean
       done?: boolean
       error?: string
     }
-    if (typeof event.token === 'string') {
+    if (event.degraded) {
+      handlers.onDegraded?.(
+        event.message || '模型服务暂不可用，已展示检索结果',
+        Boolean(event.replace),
+      )
+    } else if (typeof event.token === 'string') {
       handlers.onToken(event.token)
     } else if (Array.isArray(event.citations)) {
       handlers.onCitations?.(event.citations)

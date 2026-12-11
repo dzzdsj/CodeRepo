@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import re
 from collections.abc import AsyncIterator
 from time import monotonic
@@ -16,9 +18,7 @@ from app.providers.factory import get_chat_provider
 from app.services import context_service, retrieval_service, session_service
 
 _CITATION_RE = re.compile(r"\[(\d+)\]")
-DEGRADATION_MESSAGE = (
-    "模型服务暂不可用，以下为检索到的相关内容，请参考：\n\n"
-)
+DEGRADED_NOTICE = "模型服务暂不可用或响应超时，以下为知识库检索结果，未经过模型总结。"
 REWRITE_PROMPT = (
     "你是一个检索问句改写器。请结合对话历史，把用户的最新问题改写成一个不依赖上下文、"
     "可独立用于知识库检索的完整问句，补全其中的指代（如“它”“这个接口”）与省略信息。"
@@ -103,11 +103,31 @@ async def rewrite_question(
     messages.append({"role": "user", "content": f"最新问题：{question}"})
     try:
         provider = get_chat_provider(settings)
-        rewritten = await provider.chat(messages, temperature=0.0)
+        rewritten = await asyncio.wait_for(
+            provider.chat(messages, temperature=0.0),
+            timeout=settings.provider.timeout,
+        )
     except Exception:
         return question
     normalized = (rewritten or "").strip().strip('"').strip("“”").strip()
     return normalized or question
+
+
+async def _stream_with_timeout(provider, messages: list[dict], timeout: float) -> AsyncIterator[str]:
+    """逐 token 读取模型流，单次等待超过 timeout 视为模型不可用。"""
+    iterator = provider.chat_stream(messages).__aiter__()
+    try:
+        while True:
+            try:
+                token = await asyncio.wait_for(anext(iterator), timeout=timeout)
+            except StopAsyncIteration:
+                break
+            yield token
+    finally:
+        aclose = getattr(iterator, "aclose", None)
+        if aclose is not None:
+            with contextlib.suppress(Exception):
+                await aclose()
 
 
 async def stream_answer(
@@ -141,7 +161,7 @@ async def stream_answer(
                 f"- [{index}] {hit.content}"
                 for index, hit in enumerate(outcome.related, start=1)
             ]
-            answer = DEGRADATION_MESSAGE + "\n".join(related_lines)
+            answer = f"{outcome.message}\n" + "\n".join(related_lines)
         assistant_message = _save_message(db, chat_session.id, "assistant", answer)
         for index, hit in enumerate(outcome.related, start=1):
             db.add(
@@ -165,24 +185,24 @@ async def stream_answer(
     # 6. 拼接历史（history 已在改写前加载，不含当前问题）
     messages = _build_chat_messages(context_service.SYSTEM_PROMPT, question, history)
 
-    # 7. 流式生成
+    # 7. 流式生成；模型异常或超时降级为检索结果
     full_answer = ""
     try:
         provider = get_chat_provider(settings)
-        async for token in provider.chat_stream(messages):
+        async for token in _stream_with_timeout(provider, messages, settings.provider.timeout):
             full_answer += token
             yield {"token": token}
     except Exception:
-        # 降级：输出检索结果
-        full_answer = DEGRADATION_MESSAGE + "\n".join(
+        full_answer = DEGRADED_NOTICE + "\n\n" + "\n".join(
             f"- [{index}] {hit.content}" for index, hit in enumerate(outcome.hits, start=1)
         )
+        yield {"degraded": True, "message": DEGRADED_NOTICE, "replace": True}
         yield {"token": full_answer}
 
-    # 7. 引用回填
+    # 8. 引用回填
     citation_items = _extract_citations(full_answer, assembly.citations)
 
-    # 8. 保存助手消息
+    # 9. 保存助手消息
     assistant_message = _save_message(db, chat_session.id, "assistant", full_answer)
     for item in citation_items:
         db.add(

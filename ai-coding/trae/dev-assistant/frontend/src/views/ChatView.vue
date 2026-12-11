@@ -20,6 +20,7 @@ const activeSessionId = ref<number | null>(null)
 const messages = ref<ChatMessage[]>([])
 const question = ref('')
 const sending = ref(false)
+const degradedNotice = ref('')
 const loadingSessions = ref(false)
 const loadingMessages = ref(false)
 const messageListRef = ref<HTMLElement | null>(null)
@@ -149,6 +150,7 @@ async function handleSend() {
   const text = question.value.trim()
   const sessionId = activeSessionId.value
   question.value = ''
+  degradedNotice.value = ''
   sending.value = true
 
   const now = new Date().toISOString()
@@ -180,6 +182,12 @@ async function handleSend() {
       },
       onCitations(citations) {
         assistant.citations = citations
+      },
+      onDegraded(message, replace) {
+        degradedNotice.value = message
+        if (replace) {
+          assistant.content = ''
+        }
       },
       onError(message) {
         streamError = message
@@ -270,6 +278,16 @@ onMounted(async () => {
           <p>回答仅基于知识库检索结果，引用编号可点击查看原文。</p>
         </div>
       </header>
+
+      <el-alert
+        v-if="degradedNotice"
+        class="chat-panel__alert"
+        :title="degradedNotice"
+        type="warning"
+        show-icon
+        :closable="true"
+        @close="degradedNotice = ''"
+      />
 
       <div ref="messageListRef" v-loading="loadingMessages" class="chat-messages">
         <el-empty
@@ -491,6 +509,10 @@ onMounted(async () => {
   margin: 0;
   color: #8a94a8;
   font-size: 12px;
+}
+
+.chat-panel__alert {
+  margin: 12px 24px 0;
 }
 
 .chat-messages {
