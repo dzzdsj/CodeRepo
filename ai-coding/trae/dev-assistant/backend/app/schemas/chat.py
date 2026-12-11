@@ -21,3 +21,21 @@ class SessionListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class MessageStreamRequest(BaseModel):
+    question: str = Field(min_length=1)
+
+
+class MessageResponse(BaseModel):
+    id: int
+    session_id: int
+    role: str
+    content: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class MessageListResponse(BaseModel):
+    items: list[MessageResponse]

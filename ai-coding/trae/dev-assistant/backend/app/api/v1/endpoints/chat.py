@@ -1,15 +1,24 @@
+import json
+
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import CurrentUser
+from app.core.config import Settings, get_settings
 from app.db.session import get_db
+from app.models.message import Message
 from app.schemas.chat import (
+    MessageListResponse,
+    MessageResponse,
+    MessageStreamRequest,
     SessionCreateRequest,
     SessionListResponse,
     SessionResponse,
 )
 from app.schemas.common import ApiResponse
-from app.services import session_service
+from app.services import chat_service, session_service
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -52,3 +61,48 @@ def delete_session(
 ) -> ApiResponse[None]:
     session_service.delete_session(db, session_id, current_user)
     return ApiResponse(data=None)
+
+
+@router.get("/sessions/{session_id}/messages", response_model=ApiResponse[MessageListResponse])
+def list_messages(
+    session_id: int,
+    current_user: CurrentUser,
+    db: Session = Depends(get_db),
+) -> ApiResponse[MessageListResponse]:
+    session_service.get_session_for_user(db, session_id, current_user)
+    items = (
+        db.execute(
+            select(Message)
+            .where(Message.session_id == session_id)
+            .order_by(Message.created_at.asc(), Message.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+    return ApiResponse(
+        data=MessageListResponse(
+            items=[MessageResponse.model_validate(item) for item in items]
+        )
+    )
+
+
+@router.post("/sessions/{session_id}/messages:stream")
+async def stream_messages(
+    session_id: int,
+    payload: MessageStreamRequest,
+    current_user: CurrentUser,
+    settings: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    chat_session = session_service.get_session_for_user(db, session_id, current_user)
+
+    async def event_generator():
+        try:
+            async for event in chat_service.stream_answer(
+                db, settings, chat_session, current_user, payload.question
+            ):
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            yield f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")

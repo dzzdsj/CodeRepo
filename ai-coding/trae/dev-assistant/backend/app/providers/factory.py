@@ -5,6 +5,7 @@ from app.providers.base import (
     MockRerankProvider,
     RerankProvider,
 )
+from app.providers.openai_compatible import build_chat_provider
 
 
 def get_embedding_provider(settings: Settings) -> EmbeddingProvider:
@@ -21,3 +22,7 @@ def get_rerank_provider(settings: Settings) -> RerankProvider:
             MockEmbeddingProvider(dimension=settings.provider.embedding_dim)
         )
     raise ValueError(f"未支持的 rerank provider: {name}")
+
+
+def get_chat_provider(settings: Settings):
+    return build_chat_provider(settings)

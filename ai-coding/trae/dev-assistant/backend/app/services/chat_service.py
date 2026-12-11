@@ -1,0 +1,155 @@
+import re
+from collections.abc import AsyncIterator
+from time import monotonic
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.models.message import Message
+from app.models.message_citation import MessageCitation
+from app.models.session import ChatSession
+from app.models.user import User
+from app.providers.factory import get_chat_provider
+from app.services import context_service, retrieval_service, session_service
+
+_CITATION_RE = re.compile(r"\[(\d+)\]")
+DEGRADATION_MESSAGE = (
+    "模型服务暂不可用，以下为检索到的相关内容，请参考：\n\n"
+)
+
+
+def _list_history(db: Session, session_id: int, limit: int) -> list[dict]:
+    rows = (
+        db.execute(
+            select(Message)
+            .where(Message.session_id == session_id)
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(limit)
+        )
+        .scalars()
+        .all()
+    )
+    rows.reverse()
+    return [{"role": row.role, "content": row.content} for row in rows]
+
+
+def _save_message(db: Session, session_id: int, role: str, content: str) -> Message:
+    message = Message(session_id=session_id, role=role, content=content)
+    db.add(message)
+    db.commit()
+    db.refresh(message)
+    return message
+
+
+def _extract_citations(answer: str, citations) -> list[dict]:
+    """从答案中正则提取 [n] 并映射到对应切片元信息。"""
+    ref_map = {citation.ref_no: citation for citation in citations}
+    found = []
+    for ref_str in _CITATION_RE.findall(answer):
+        ref_no = int(ref_str)
+        if ref_no in ref_map and ref_no not in {item["ref_no"] for item in found}:
+            found.append(ref_map[ref_no])
+    return found
+
+
+def _build_chat_messages(system_prompt: str, question: str, history: list[dict]) -> list[dict]:
+    messages = [{"role": "system", "content": system_prompt}]
+    for row in history:
+        messages.append({"role": row["role"], "content": row["content"]})
+    messages.append({"role": "user", "content": question})
+    return messages
+
+
+async def stream_answer(
+    db: Session,
+    settings: Settings,
+    chat_session: ChatSession,
+    user: User,
+    question: str,
+) -> AsyncIterator[dict]:
+    """执行问答主流程，按 SSE 事件 dict 形式 yield。"""
+    question = (question or "").strip()
+    session_service.update_title_from_question(db, chat_session, question)
+
+    # 1. 检索
+    started = monotonic()
+    outcome = retrieval_service.retrieve(db, settings, question)
+    latency_ms = int((monotonic() - started) * 1000)
+
+    # 2. 先持久化用户消息
+    user_message = _save_message(db, chat_session.id, "user", question)
+
+    # 3. 兜底：检索无可靠结果
+    if outcome.fallback:
+        answer = outcome.message
+        if outcome.related:
+            related_lines = [
+                f"- [{index}] {hit.content}"
+                for index, hit in enumerate(outcome.related, start=1)
+            ]
+            answer = DEGRADATION_MESSAGE + "\n".join(related_lines)
+        assistant_message = _save_message(db, chat_session.id, "assistant", answer)
+        for index, hit in enumerate(outcome.related, start=1):
+            db.add(
+                MessageCitation(
+                    message_id=assistant_message.id,
+                    chunk_id=hit.chunk_id,
+                    ref_no=index,
+                )
+            )
+        db.commit()
+        yield {"token": answer}
+        yield {"done": True, "latency_ms": latency_ms}
+        return
+
+    # 4. 上下文组装
+    assembly = context_service.assemble_context(
+        outcome.hits, settings.chat.max_context_tokens
+    )
+    prompt = context_service.build_prompt(question, assembly.context)
+
+    # 5. 取历史（不含当前用户消息），与系统提示拼接
+    history = _list_history(db, chat_session.id, settings.chat.history_turns)
+    messages = _build_chat_messages(context_service.SYSTEM_PROMPT, question, history)
+
+    # 6. 流式生成
+    full_answer = ""
+    try:
+        provider = get_chat_provider(settings)
+        async for token in provider.chat_stream(messages):
+            full_answer += token
+            yield {"token": token}
+    except Exception:
+        # 降级：输出检索结果
+        full_answer = DEGRADATION_MESSAGE + "\n".join(
+            f"- [{index}] {hit.content}" for index, hit in enumerate(outcome.hits, start=1)
+        )
+        yield {"token": full_answer}
+
+    # 7. 引用回填
+    citation_items = _extract_citations(full_answer, assembly.citations)
+
+    # 8. 保存助手消息
+    assistant_message = _save_message(db, chat_session.id, "assistant", full_answer)
+    for item in citation_items:
+        db.add(
+            MessageCitation(
+                message_id=assistant_message.id,
+                chunk_id=item.chunk_id,
+                ref_no=item.ref_no,
+            )
+        )
+    db.commit()
+
+    citations_payload = [
+        {
+            "ref_no": item.ref_no,
+            "chunk_id": item.chunk_id,
+            "title": item.title,
+            "path": item.path,
+        }
+        for item in citation_items
+    ]
+    yield {"citations": citations_payload}
+    yield {"done": True, "latency_ms": latency_ms}

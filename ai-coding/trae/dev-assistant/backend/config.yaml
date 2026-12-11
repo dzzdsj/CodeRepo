@@ -31,6 +31,12 @@ provider:
   embedding_dim: 64
   embedding_batch_size: 32
   rerank_provider: mock
+  chat_provider: mock
+  chat_model: mock-chat
+  base_url: null
+  api_key: null
+  headers: {}
+  timeout: 60.0
 vector_store:
   backend: chroma
   chroma_path: ./.chroma
@@ -49,5 +55,6 @@ retrieval:
   keyword_like_fallback: true
 chat:
   max_context_tokens: 8000
+  history_turns: 10
 initial_admin_username: null
 initial_admin_password: null

@@ -52,6 +52,12 @@ class ProviderSettings(BaseModel):
     embedding_dim: int = 64
     embedding_batch_size: int = 32
     rerank_provider: str = "mock"
+    chat_provider: str = "mock"
+    chat_model: str = "mock-chat"
+    base_url: str | None = None
+    api_key: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    timeout: float = 60.0
 
 
 class VectorStoreSettings(BaseModel):
@@ -78,6 +84,7 @@ class RetrievalSettings(BaseModel):
 
 class ChatSettings(BaseModel):
     max_context_tokens: int = Field(default=8000, ge=100, le=100000)
+    history_turns: int = Field(default=10, ge=1, le=50)
 
 
 class Settings(BaseSettings):

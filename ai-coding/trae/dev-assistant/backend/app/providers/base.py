@@ -2,6 +2,7 @@ import hashlib
 import math
 import re
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator, Iterable
 
 _TOKEN_RE = re.compile(r"[\w\u4e00-\u9fff]+")
 
@@ -27,6 +28,20 @@ class RerankProvider(ABC):
     @abstractmethod
     def rerank(self, query: str, documents: list[str]) -> list[float]:
         """返回与 documents 对齐的相关性分数，取值 0~1。"""
+
+
+class ChatMessage(dict):
+    """轻量聊天消息：{"role": "system"|"user"|"assistant", "content": str}。"""
+
+
+class ChatProvider(ABC):
+    @abstractmethod
+    async def chat(self, messages: list[dict], **opts) -> str:
+        """非流式聊天，返回完整文本。"""
+
+    @abstractmethod
+    def chat_stream(self, messages: list[dict], **opts) -> AsyncIterator[str]:
+        """流式聊天，逐 token/字符 yield 文本片段。"""
 
 
 class MockEmbeddingProvider(EmbeddingProvider):
@@ -63,3 +78,22 @@ class MockRerankProvider(RerankProvider):
         query_vector = self._embedder.embed([query])[0]
         document_vectors = self._embedder.embed(documents)
         return [max(0.0, _cosine(query_vector, vector)) for vector in document_vectors]
+
+
+DEFAULT_MOCK_RESPONSE = "已根据提供的资料上下文整理出上述信息。如仍有疑问，请补充说明。"
+
+
+class MockChatProvider(ChatProvider):
+    """开发/测试用聊天适配器：返回固定内容，不依赖外部服务。"""
+
+    def __init__(self, response: str | None = None, chunk_size: int = 2):
+        self._response = response or DEFAULT_MOCK_RESPONSE
+        self._chunk_size = max(1, chunk_size)
+
+    async def chat(self, messages: list[dict], **opts) -> str:
+        return self._response
+
+    async def chat_stream(self, messages: list[dict], **opts) -> AsyncIterator[str]:
+        text = self._response
+        for index in range(0, len(text), self._chunk_size):
+            yield text[index : index + self._chunk_size]

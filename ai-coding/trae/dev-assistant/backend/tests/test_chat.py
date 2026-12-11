@@ -1,0 +1,221 @@
+import json
+from collections.abc import Iterator
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import sessionmaker
+
+from app.api.deps import get_db
+from app.core.config import get_settings
+from app.core.security import hash_password
+from app.db.base import Base
+from app.db.session import get_engine
+from app.main import app
+from app.models.chunk import Chunk
+from app.models.document import Document
+from app.models.message import Message
+from app.models.session import ChatSession
+from app.models.user import User
+from app.services import indexing_service
+from app.services.vector_store import reset_vector_stores
+
+
+def add_user(session, username="alice", role="user") -> User:
+    user = User(
+        username=username,
+        password_hash=hash_password("password123"),
+        role=role,
+        status="active",
+    )
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return user
+
+
+def add_indexed_document(session, settings, file_name="doc.md", chunks=None, system="dev"):
+    chunks = chunks or ["用户登录接口使用 JWT 鉴权，请求头携带 Authorization"]
+    document = Document(
+        source_id=None,
+        file_name=file_name,
+        file_path=f"/tmp/{file_name}",
+        file_type="md",
+        content_hash=f"hash-{file_name}",
+        status="parsed",
+        chunk_count=len(chunks),
+    )
+    session.add(document)
+    session.commit()
+    session.refresh(document)
+    for index, content in enumerate(chunks):
+        session.add(
+            Chunk(
+                document_id=document.id,
+                chunk_index=index,
+                content=content,
+                source_type="upload",
+                source_name=file_name,
+                system_name=system,
+                meta={
+                    "document_id": document.id,
+                    "doc_type": "md",
+                    "system": system,
+                    "file_name": file_name,
+                },
+            )
+        )
+    session.commit()
+    indexing_service.index_document(session, document.id, settings)
+    return document
+
+
+@pytest.fixture(autouse=True)
+def clean_vector_store():
+    reset_vector_stores()
+    yield
+    reset_vector_stores()
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch) -> Iterator[TestClient]:
+    monkeypatch.setenv("APP__DATABASE_URL", f"sqlite:///{tmp_path / 'test.db'}")
+    monkeypatch.setenv("APP__VECTOR_STORE__BACKEND", "memory")
+    monkeypatch.setenv("APP__PROVIDER__CHAT_PROVIDER", "mock")
+    get_settings.cache_clear()
+
+    engine = get_engine()
+    Base.metadata.create_all(bind=engine)
+    test_session_factory = sessionmaker(bind=engine)
+
+    def override_get_db():
+        db = test_session_factory()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def db_session(client):
+    session = sessionmaker(bind=get_engine())()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def auth_headers(client, username="alice") -> dict:
+    token = client.post(
+        "/api/v1/auth/login",
+        json={"username": username, "password": "password123"},
+    ).json()["data"]["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def consume_sse(response) -> str:
+    chunks = []
+    for line in response.iter_lines():
+        chunks.append(line)
+    return "\n".join(chunks)
+
+
+def test_stream_returns_tokens_and_persists_messages(client, db_session):
+    user = add_user(db_session)
+    add_indexed_document(db_session, get_settings(), chunks=["登录接口使用 JWT 鉴权"])
+    session_id = client.post("/api/v1/chat/sessions", headers=auth_headers(client)).json()["data"]["id"]
+
+    with client.stream(
+        "POST",
+        f"/api/v1/chat/sessions/{session_id}/messages:stream",
+        headers=auth_headers(client),
+        json={"question": "登录接口"},
+    ) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        body = consume_sse(response)
+
+    assert "data:" in body
+    events = [
+        json.loads(line[6:])
+        for line in body.splitlines()
+        if line.startswith("data: ")
+    ]
+    assert any("token" in event for event in events)
+    assert events[-1].get("done") is True
+
+    messages = db_session.query(Message).filter(Message.session_id == session_id).all()
+    assert len(messages) == 2
+    assert messages[0].role == "user"
+    assert messages[1].role == "assistant"
+
+
+def test_stream_fallback_when_no_relevant_results(client, db_session, monkeypatch):
+    add_user(db_session)
+    session_id = client.post("/api/v1/chat/sessions", headers=auth_headers(client)).json()["data"]["id"]
+
+    monkeypatch.setattr(
+        "app.services.retrieval_service.retrieve",
+        lambda *args, **kwargs: type("O", (), {"fallback": True, "message": "未找到相关内容", "related": []})(),
+    )
+
+    with client.stream(
+        "POST",
+        f"/api/v1/chat/sessions/{session_id}/messages:stream",
+        headers=auth_headers(client),
+        json={"question": "完全不相关的问题"},
+    ) as response:
+        body = consume_sse(response)
+
+    assert "未找到相关内容" in body
+
+
+def test_stream_extracts_citations(client, db_session, monkeypatch):
+    from app.providers.base import MockChatProvider
+    from app.services import chat_service
+
+    add_user(db_session)
+    add_indexed_document(db_session, get_settings(), chunks=["登录接口使用 JWT 鉴权"])
+    session_id = client.post("/api/v1/chat/sessions", headers=auth_headers(client)).json()["data"]["id"]
+
+    monkeypatch.setattr(
+        chat_service,
+        "get_chat_provider",
+        lambda settings: MockChatProvider(response="根据 [1] 的内容，登录需要 JWT 鉴权。"),
+    )
+
+    with client.stream(
+        "POST",
+        f"/api/v1/chat/sessions/{session_id}/messages:stream",
+        headers=auth_headers(client),
+        json={"question": "登录接口"},
+    ) as response:
+        body = consume_sse(response)
+
+    events = [
+        json.loads(line[6:])
+        for line in body.splitlines()
+        if line.startswith("data: ")
+    ]
+    citation_events = [event for event in events if "citations" in event]
+    assert citation_events
+    assert citation_events[-1]["citations"][0]["ref_no"] == 1
+
+
+def test_client_disconnect_does_not_crash(client, db_session):
+    add_user(db_session)
+    add_indexed_document(db_session, get_settings(), chunks=["登录接口使用 JWT 鉴权"])
+    session_id = client.post("/api/v1/chat/sessions", headers=auth_headers(client)).json()["data"]["id"]
+
+    with client.stream(
+        "POST",
+        f"/api/v1/chat/sessions/{session_id}/messages:stream",
+        headers=auth_headers(client),
+        json={"question": "登录接口"},
+    ) as response:
+        assert response.status_code == 200
