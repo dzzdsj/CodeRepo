@@ -2,6 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from app.schemas.feedback import FeedbackResponse
+
 
 class SessionCreateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=255)
@@ -41,6 +43,7 @@ class MessageResponse(BaseModel):
     content: str
     created_at: datetime
     citations: list[CitationResponse] = Field(default_factory=list)
+    feedback: FeedbackResponse | None = None
 
     model_config = {"from_attributes": True}
 

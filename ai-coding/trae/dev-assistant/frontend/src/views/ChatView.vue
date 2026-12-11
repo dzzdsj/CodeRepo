@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { ChatDotRound, Delete, Plus, Promotion } from '@element-plus/icons-vue'
+import {
+  ChatDotRound,
+  CircleCheck,
+  CircleClose,
+  Delete,
+  EditPen,
+  Plus,
+  Promotion,
+} from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, nextTick, onMounted, ref } from 'vue'
 
@@ -10,8 +18,9 @@ import {
   listChatSessions,
   streamChatMessage,
 } from '@/api/chat'
+import { submitMessageFeedback } from '@/api/feedback'
 import { getKnowledgeChunk } from '@/api/knowledge'
-import type { ChatMessage, ChatSession, Citation } from '@/types/chat'
+import type { ChatMessage, ChatSession, Citation, FeedbackType } from '@/types/chat'
 import type { KnowledgeChunk } from '@/types/knowledge'
 import { parseCitationSegments } from '@/utils/citations'
 
@@ -30,8 +39,36 @@ const activeCitation = ref<Citation | null>(null)
 const citationChunk = ref<KnowledgeChunk | null>(null)
 const citationLoading = ref(false)
 
+const feedbackDialogVisible = ref(false)
+const feedbackTarget = ref<ChatMessage | null>(null)
+const feedbackType = ref<FeedbackType>('down')
+const feedbackReason = ref('')
+const feedbackText = ref('')
+const feedbackSubmitting = ref(false)
+
+const FEEDBACK_REASONS: Record<'down' | 'correction', { value: string; label: string }[]> = {
+  down: [
+    { value: 'inaccurate', label: '内容不准确' },
+    { value: 'irrelevant', label: '与问题无关' },
+    { value: 'incomplete', label: '回答不完整' },
+    { value: 'outdated', label: '信息过时' },
+  ],
+  correction: [
+    { value: 'wrong_citation', label: '引用错误' },
+    { value: 'wrong_answer', label: '答案错误' },
+    { value: 'missing_info', label: '缺少信息' },
+    { value: 'other', label: '其他' },
+  ],
+}
+const feedbackReasons = computed(() => FEEDBACK_REASONS[feedbackType.value as 'down' | 'correction'] ?? [])
+
 const activeSession = computed(
   () => sessions.value.find((item) => item.id === activeSessionId.value) ?? null,
+)
+const citationTitle = computed(() =>
+  activeCitation.value
+    ? `引用 [${activeCitation.value.ref_no}] · ${activeCitation.value.title || '未命名文档'}`
+    : '引用原文',
 )
 const canSend = computed(
   () => question.value.trim().length > 0 && !sending.value && activeSessionId.value !== null,
@@ -161,6 +198,7 @@ async function handleSend() {
     content: text,
     created_at: now,
     citations: [],
+    feedback: null,
   })
   const assistant: ChatMessage = {
     id: -Date.now() - 1,
@@ -169,6 +207,7 @@ async function handleSend() {
     content: '',
     created_at: now,
     citations: [],
+    feedback: null,
   }
   messages.value.push(assistant)
   await scrollToBottom()
@@ -229,6 +268,69 @@ async function openCitation(citation: Citation | undefined, refNo: number) {
   } finally {
     citationLoading.value = false
   }
+}
+
+async function sendFeedback(
+  message: ChatMessage,
+  type: FeedbackType,
+  reason?: string | null,
+  text?: string | null,
+): Promise<boolean> {
+  try {
+    const saved = await submitMessageFeedback({
+      message_id: message.id,
+      type,
+      reason: reason || null,
+      text: text || null,
+    })
+    message.feedback = saved
+    ElMessage.success('反馈已提交')
+    return true
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+    return false
+  }
+}
+
+async function quickFeedback(message: ChatMessage) {
+  await sendFeedback(message, 'up')
+}
+
+function openFeedbackDialog(message: ChatMessage, type: 'down' | 'correction') {
+  feedbackTarget.value = message
+  feedbackType.value = type
+  const sameType = message.feedback?.type === type
+  feedbackReason.value = sameType ? (message.feedback?.reason ?? '') : ''
+  feedbackText.value = sameType ? (message.feedback?.text ?? '') : ''
+  feedbackDialogVisible.value = true
+}
+
+async function submitFeedbackDialog() {
+  if (!feedbackTarget.value) {
+    return
+  }
+  if (feedbackType.value === 'correction' && !feedbackText.value.trim()) {
+    ElMessage.warning('请填写纠错内容')
+    return
+  }
+  feedbackSubmitting.value = true
+  try {
+    const ok = await sendFeedback(
+      feedbackTarget.value,
+      feedbackType.value,
+      feedbackReason.value,
+      feedbackText.value.trim(),
+    )
+    if (ok) {
+      feedbackDialogVisible.value = false
+    }
+  } finally {
+    feedbackSubmitting.value = false
+  }
+}
+
+function isFeedbackActive(message: ChatMessage, type: FeedbackType): boolean {
+  return message.feedback?.type === type
 }
 
 onMounted(async () => {
@@ -344,6 +446,39 @@ onMounted(async () => {
               <span class="citation-card__path">{{ citation.path }}</span>
             </button>
           </div>
+          <div
+            v-if="message.role === 'assistant' && message.id > 0"
+            class="feedback-actions"
+          >
+            <button
+              type="button"
+              class="feedback-action"
+              :class="{ 'is-active': isFeedbackActive(message, 'up') }"
+              @click="quickFeedback(message)"
+            >
+              <el-icon><CircleCheck /></el-icon>
+              有用
+            </button>
+            <button
+              type="button"
+              class="feedback-action"
+              :class="{ 'is-active': isFeedbackActive(message, 'down') }"
+              @click="openFeedbackDialog(message, 'down')"
+            >
+              <el-icon><CircleClose /></el-icon>
+              不准确
+            </button>
+            <button
+              type="button"
+              class="feedback-action"
+              :class="{ 'is-active': isFeedbackActive(message, 'correction') }"
+              @click="openFeedbackDialog(message, 'correction')"
+            >
+              <el-icon><EditPen /></el-icon>
+              纠错
+            </button>
+            <span v-if="message.feedback" class="feedback-actions__status">已反馈</span>
+          </div>
         </div>
       </div>
 
@@ -372,15 +507,7 @@ onMounted(async () => {
       </footer>
     </section>
 
-    <el-dialog
-      v-model="citationDialogVisible"
-      :title="
-        activeCitation
-          ? `引用 [${activeCitation.ref_no}] · ${activeCitation.title || '未命名文档'}`
-          : '引用原文'
-      "
-      width="720px"
-    >
+    <el-dialog v-model="citationDialogVisible" :title="citationTitle" width="720px">
       <div v-loading="citationLoading" class="citation-dialog">
         <p v-if="activeCitation?.path" class="citation-dialog__path">
           {{ activeCitation.path }}
@@ -392,6 +519,46 @@ onMounted(async () => {
           :image-size="60"
         />
       </div>
+    </el-dialog>
+
+    <el-dialog
+      v-model="feedbackDialogVisible"
+      :title="feedbackType === 'correction' ? '反馈纠错' : '反馈问题'"
+      width="520px"
+    >
+      <div class="feedback-dialog">
+        <p class="feedback-dialog__label">原因</p>
+        <el-radio-group v-model="feedbackReason" class="feedback-dialog__reasons">
+          <el-radio-button
+            v-for="option in feedbackReasons"
+            :key="option.value"
+            :value="option.value"
+          >
+            {{ option.label }}
+          </el-radio-button>
+        </el-radio-group>
+        <p class="feedback-dialog__label">
+          {{ feedbackType === 'correction' ? '纠错内容' : '补充说明（选填）' }}
+        </p>
+        <el-input
+          v-model="feedbackText"
+          type="textarea"
+          :rows="4"
+          maxlength="500"
+          show-word-limit
+          :placeholder="
+            feedbackType === 'correction'
+              ? '请说明正确答案或正确的引用来源'
+              : '补充说明问题所在（选填）'
+          "
+        />
+      </div>
+      <template #footer>
+        <el-button @click="feedbackDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="feedbackSubmitting" @click="submitFeedbackDialog">
+          提交反馈
+        </el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -631,6 +798,53 @@ onMounted(async () => {
   color: #a8b1c2;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.feedback-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.feedback-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #8a94a8;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.feedback-action:hover {
+  background: #f4f7ff;
+  color: #315efb;
+}
+
+.feedback-action.is-active {
+  border-color: #c9d8ff;
+  background: #edf2ff;
+  color: #315efb;
+  font-weight: 600;
+}
+
+.feedback-actions__status {
+  color: #a8b1c2;
+  font-size: 12px;
+}
+
+.feedback-dialog__label {
+  margin: 0 0 8px;
+  color: #526079;
+  font-size: 13px;
+}
+
+.feedback-dialog__reasons {
+  margin-bottom: 16px;
 }
 
 .chat-input {

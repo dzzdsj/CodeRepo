@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import CurrentUser
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
+from app.models.feedback import Feedback
 from app.models.message import Message
 from app.schemas.chat import (
     CitationResponse,
@@ -19,6 +20,7 @@ from app.schemas.chat import (
     SessionResponse,
 )
 from app.schemas.common import ApiResponse
+from app.schemas.feedback import FeedbackResponse
 from app.services import chat_service, session_service
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -80,7 +82,21 @@ def list_messages(
         .scalars()
         .all()
     )
-    citation_map = chat_service.load_message_citations(db, [item.id for item in items])
+    message_ids = [item.id for item in items]
+    citation_map = chat_service.load_message_citations(db, message_ids)
+    feedback_map: dict[int, Feedback] = {}
+    if message_ids:
+        rows = (
+            db.execute(
+                select(Feedback).where(
+                    Feedback.user_id == current_user.id,
+                    Feedback.message_id.in_(message_ids),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        feedback_map = {row.message_id: row for row in rows}
     return ApiResponse(
         data=MessageListResponse(
             items=[
@@ -94,6 +110,11 @@ def list_messages(
                         CitationResponse(**citation)
                         for citation in citation_map.get(item.id, [])
                     ],
+                    feedback=(
+                        FeedbackResponse.model_validate(feedback_map[item.id])
+                        if item.id in feedback_map
+                        else None
+                    ),
                 )
                 for item in items
             ]

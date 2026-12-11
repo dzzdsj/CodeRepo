@@ -19,6 +19,17 @@ export interface ChatSessionList {
   page_size: number
 }
 
+export type FeedbackType = 'up' | 'down' | 'correction'
+
+export interface MessageFeedback {
+  id: number
+  message_id: number
+  type: FeedbackType
+  reason: string | null
+  text: string | null
+  created_at: string
+}
+
 export interface ChatMessage {
   id: number
   session_id: number
@@ -26,6 +37,7 @@ export interface ChatMessage {
   content: string
   created_at: string
   citations: Citation[]
+  feedback: MessageFeedback | null
 }
 
 export interface ChatMessageList {
