@@ -76,6 +76,10 @@ class RetrievalSettings(BaseModel):
     keyword_like_fallback: bool = True
 
 
+class ChatSettings(BaseModel):
+    max_context_tokens: int = Field(default=8000, ge=100, le=100000)
+
+
 class Settings(BaseSettings):
     name: str = "dev-assistant"
     version: str = "0.1.0"
@@ -89,6 +93,7 @@ class Settings(BaseSettings):
     vector_store: VectorStoreSettings = Field(default_factory=VectorStoreSettings)
     scheduler: SchedulerSettings = Field(default_factory=SchedulerSettings)
     retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
+    chat: ChatSettings = Field(default_factory=ChatSettings)
     initial_admin_username: str | None = None
     initial_admin_password: str | None = None
 

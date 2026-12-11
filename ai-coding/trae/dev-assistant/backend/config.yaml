@@ -47,5 +47,7 @@ retrieval:
   keyword_weight: 0.3
   rerank_top_n: 6
   keyword_like_fallback: true
+chat:
+  max_context_tokens: 8000
 initial_admin_username: null
 initial_admin_password: null
