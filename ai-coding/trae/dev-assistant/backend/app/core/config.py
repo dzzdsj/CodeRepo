@@ -51,6 +51,7 @@ class ProviderSettings(BaseModel):
     embedding_model: str = "mock-embedding"
     embedding_dim: int = 64
     embedding_batch_size: int = 32
+    rerank_provider: str = "mock"
 
 
 class VectorStoreSettings(BaseModel):

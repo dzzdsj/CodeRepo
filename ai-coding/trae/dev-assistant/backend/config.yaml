@@ -30,6 +30,7 @@ provider:
   embedding_model: mock-embedding
   embedding_dim: 64
   embedding_batch_size: 32
+  rerank_provider: mock
 vector_store:
   backend: chroma
   chroma_path: ./.chroma

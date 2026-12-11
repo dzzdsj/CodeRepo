@@ -8,11 +8,14 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.models.chunk import Chunk
 from app.models.document import Document
-from app.providers.factory import get_embedding_provider
+from app.providers.factory import get_embedding_provider, get_rerank_provider
 from app.services.vector_store import get_vector_store
 
 _KEYWORD_PART_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]+")
 _LIKE_CANDIDATE_LIMIT = 1000
+
+FALLBACK_MESSAGE = "未找到相关内容，以下为相近条目："
+EMPTY_FALLBACK_MESSAGE = "未找到相关内容，未检索到相近条目。"
 
 
 @dataclass
@@ -30,6 +33,15 @@ class RetrievalHit:
     file_name: str | None
     file_path: str | None
     metadata: dict[str, Any] = field(default_factory=dict)
+    rerank_score: float | None = None
+
+
+@dataclass
+class RetrievalOutcome:
+    hits: list[RetrievalHit]
+    fallback: bool = False
+    message: str | None = None
+    related: list[RetrievalHit] = field(default_factory=list)
 
 
 def tokenize_keyword_query(query: str) -> list[str]:
@@ -149,33 +161,14 @@ def _match_filters(chunk: Chunk, filters: dict[str, Any] | None) -> bool:
     return True
 
 
-def search(
+def _hydrate(
     db: Session,
     settings: Settings,
-    query: str,
-    top_k: int | None = None,
+    scores: dict[int, dict[str, float]],
     filters: dict[str, Any] | None = None,
 ) -> list[RetrievalHit]:
-    """混合检索：向量 + 关键词，按 chunk_id 去重后加权融合。"""
-    normalized_query = (query or "").strip()
-    if not normalized_query:
-        return []
-    limit = top_k or settings.retrieval.top_k
-
-    scores: dict[int, dict[str, float]] = {}
-
-    def record(chunk_id: int, key: str, score: float) -> None:
-        entry = scores.setdefault(chunk_id, {"vector": 0.0, "keyword": 0.0})
-        entry[key] = max(entry[key], score)
-
-    for chunk_id, score in vector_search(db, settings, normalized_query, limit, filters):
-        record(chunk_id, "vector", score)
-    for chunk_id, score in keyword_search(db, settings, normalized_query, limit, filters):
-        record(chunk_id, "keyword", score)
-
     if not scores:
         return []
-
     rows = db.execute(
         select(Chunk, Document.file_name, Document.file_path)
         .join(Document, Document.id == Chunk.document_id)
@@ -205,4 +198,89 @@ def search(
             )
         )
     hits.sort(key=lambda item: item.score, reverse=True)
+    return hits
+
+
+def search(
+    db: Session,
+    settings: Settings,
+    query: str,
+    top_k: int | None = None,
+    filters: dict[str, Any] | None = None,
+) -> list[RetrievalHit]:
+    """混合检索：向量 + 关键词，按 chunk_id 去重后加权融合。"""
+    normalized_query = (query or "").strip()
+    if not normalized_query:
+        return []
+    limit = top_k or settings.retrieval.top_k
+
+    scores: dict[int, dict[str, float]] = {}
+
+    def record(chunk_id: int, key: str, score: float) -> None:
+        entry = scores.setdefault(chunk_id, {"vector": 0.0, "keyword": 0.0})
+        entry[key] = max(entry[key], score)
+
+    for chunk_id, score in vector_search(db, settings, normalized_query, limit, filters):
+        record(chunk_id, "vector", score)
+    for chunk_id, score in keyword_search(db, settings, normalized_query, limit, filters):
+        record(chunk_id, "keyword", score)
+
+    hits = _hydrate(db, settings, scores, filters)
     return hits[:limit]
+
+
+def rerank(
+    settings: Settings,
+    query: str,
+    hits: list[RetrievalHit],
+    top_n: int | None = None,
+) -> list[RetrievalHit]:
+    """对融合后的 TopN 调用 rerank，失败时保持原序。"""
+    if not hits:
+        return []
+    limit = top_n or settings.retrieval.rerank_top_n
+    candidates = hits[:limit]
+    try:
+        provider = get_rerank_provider(settings)
+        scores = provider.rerank(query, [hit.content for hit in candidates])
+    except Exception:
+        return hits
+    for hit, score in zip(candidates, scores):
+        hit.rerank_score = max(0.0, min(1.0, float(score)))
+        hit.score = hit.rerank_score
+    candidates.sort(key=lambda item: item.score, reverse=True)
+    return candidates + hits[limit:]
+
+
+def recommend_similar(
+    db: Session,
+    settings: Settings,
+    query: str,
+    top_k: int = 5,
+    filters: dict[str, Any] | None = None,
+) -> list[RetrievalHit]:
+    """关键词模糊匹配 TopN 相近条目，用于无答案兜底推荐。"""
+    normalized_query = (query or "").strip()
+    if not normalized_query:
+        return []
+    keyword_hits = keyword_search(db, settings, normalized_query, top_k * 4, filters)
+    scores = {
+        chunk_id: {"vector": 0.0, "keyword": score} for chunk_id, score in keyword_hits
+    }
+    return _hydrate(db, settings, scores, filters)[:top_k]
+
+
+def retrieve(
+    db: Session,
+    settings: Settings,
+    query: str,
+    top_k: int | None = None,
+    filters: dict[str, Any] | None = None,
+) -> RetrievalOutcome:
+    """检索 + 重排 + 阈值判定；低于阈值时返回兜底话术与相近条目。"""
+    hits = rerank(settings, query, search(db, settings, query, top_k, filters))
+    if hits and hits[0].score >= settings.retrieval.threshold:
+        return RetrievalOutcome(hits=hits)
+    related = recommend_similar(db, settings, query, filters=filters)
+    message = FALLBACK_MESSAGE if related else EMPTY_FALLBACK_MESSAGE
+    return RetrievalOutcome(hits=[], fallback=True, message=message, related=related)

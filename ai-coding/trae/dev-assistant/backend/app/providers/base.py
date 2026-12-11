@@ -6,12 +6,27 @@ from abc import ABC, abstractmethod
 _TOKEN_RE = re.compile(r"[\w\u4e00-\u9fff]+")
 
 
+def _cosine(left: list[float], right: list[float]) -> float:
+    dot = sum(a * b for a, b in zip(left, right))
+    left_norm = math.sqrt(sum(a * a for a in left))
+    right_norm = math.sqrt(sum(b * b for b in right))
+    if left_norm == 0 or right_norm == 0:
+        return 0.0
+    return dot / (left_norm * right_norm)
+
+
 class EmbeddingProvider(ABC):
     dimension: int
 
     @abstractmethod
     def embed(self, texts: list[str]) -> list[list[float]]:
         """把文本批量转为向量。"""
+
+
+class RerankProvider(ABC):
+    @abstractmethod
+    def rerank(self, query: str, documents: list[str]) -> list[float]:
+        """返回与 documents 对齐的相关性分数，取值 0~1。"""
 
 
 class MockEmbeddingProvider(EmbeddingProvider):
@@ -34,3 +49,17 @@ class MockEmbeddingProvider(EmbeddingProvider):
         if norm == 0:
             return vector
         return [value / norm for value in vector]
+
+
+class MockRerankProvider(RerankProvider):
+    """用向量余弦相似度模拟重排，便于无外部 rerank 服务时回归。"""
+
+    def __init__(self, embedder: EmbeddingProvider):
+        self._embedder = embedder
+
+    def rerank(self, query: str, documents: list[str]) -> list[float]:
+        if not documents:
+            return []
+        query_vector = self._embedder.embed([query])[0]
+        document_vectors = self._embedder.embed(documents)
+        return [max(0.0, _cosine(query_vector, vector)) for vector in document_vectors]

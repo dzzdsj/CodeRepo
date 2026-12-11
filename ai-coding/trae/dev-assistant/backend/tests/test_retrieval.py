@@ -181,3 +181,64 @@ def test_top_k_limits_results(db_session, settings):
     hits = retrieval_service.search(db_session, settings, "登录接口", top_k=2)
 
     assert len(hits) == 2
+
+
+def test_rerank_reorders_by_relevance(db_session, settings):
+    add_indexed_document(
+        db_session,
+        settings,
+        "mixed.md",
+        ["用户登录接口使用 JWT 鉴权", "订单创建接口参数说明"],
+    )
+    hits = retrieval_service.search(db_session, settings, "订单创建接口")
+
+    assert hits
+    reranked = retrieval_service.rerank(settings, "订单创建接口", hits)
+
+    assert "订单" in reranked[0].content
+    assert reranked[0].rerank_score is not None
+
+
+def test_retrieve_returns_answer_above_threshold(db_session, settings):
+    add_indexed_document(db_session, settings, "auth.md", ["用户登录接口使用 JWT 鉴权"])
+    settings.retrieval.threshold = 0.0
+
+    outcome = retrieval_service.retrieve(db_session, settings, "登录接口")
+
+    assert outcome.fallback is False
+    assert outcome.hits
+
+
+def test_retrieve_falls_back_below_threshold(db_session, settings):
+    add_indexed_document(db_session, settings, "pay.md", ["支付回调需要验签"])
+    settings.retrieval.threshold = 1.0
+
+    outcome = retrieval_service.retrieve(db_session, settings, "支付回调")
+
+    assert outcome.fallback is True
+    assert outcome.hits == []
+    assert outcome.message
+    assert outcome.related
+
+
+def test_recommend_similar_returns_keyword_top5(db_session, settings):
+    add_indexed_document(
+        db_session,
+        settings,
+        "pay.md",
+        [f"支付回调说明第 {index} 段" for index in range(6)],
+    )
+
+    related = retrieval_service.recommend_similar(db_session, settings, "支付回调")
+
+    assert len(related) == 5
+
+
+def test_retrieve_empty_fallback_when_no_related(db_session, settings):
+    settings.retrieval.threshold = 1.0
+
+    outcome = retrieval_service.retrieve(db_session, settings, "完全不存在的问题xyz")
+
+    assert outcome.fallback is True
+    assert outcome.related == []
+    assert outcome.message == retrieval_service.EMPTY_FALLBACK_MESSAGE
