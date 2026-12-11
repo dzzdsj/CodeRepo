@@ -9,6 +9,7 @@ import {
   deleteKnowledgeSource,
   disableKnowledgeDocument,
   enableKnowledgeDocument,
+  listKnowledgeDocumentChunks,
   listKnowledgeDocuments,
   listKnowledgeSources,
   listSyncLogs,
@@ -18,6 +19,7 @@ import {
   uploadKnowledgeDocument,
 } from '@/api/knowledge'
 import type {
+  KnowledgeChunk,
   KnowledgeDocument,
   KnowledgeSource,
   KnowledgeSourceConfig,
@@ -487,6 +489,41 @@ async function handleDeleteDocument(document: KnowledgeDocument) {
   }
 }
 
+// 切片浏览
+const chunksVisible = ref(false)
+const chunksLoading = ref(false)
+const chunksDocument = ref<KnowledgeDocument | null>(null)
+const chunks = ref<KnowledgeChunk[]>([])
+const chunksTotal = ref(0)
+const chunksPage = ref(1)
+const CHUNK_PAGE_SIZE = 5
+
+async function openChunks(document: KnowledgeDocument) {
+  chunksDocument.value = document
+  chunksPage.value = 1
+  chunksVisible.value = true
+  await loadChunks()
+}
+
+async function loadChunks() {
+  if (!chunksDocument.value) {
+    return
+  }
+  chunksLoading.value = true
+  try {
+    const result = await listKnowledgeDocumentChunks(chunksDocument.value.id, {
+      page: chunksPage.value,
+      pageSize: CHUNK_PAGE_SIZE,
+    })
+    chunks.value = result.items
+    chunksTotal.value = result.total
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载切片失败'))
+  } finally {
+    chunksLoading.value = false
+  }
+}
+
 // 同步日志
 const logsVisible = ref(false)
 const logsLoading = ref(false)
@@ -640,8 +677,9 @@ async function loadLogs() {
         <el-table-column label="上传时间" width="180">
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" width="210" fixed="right">
           <template #default="{ row }">
+            <el-button link type="primary" @click="openChunks(row)">切片</el-button>
             <el-button
               link
               type="primary"
@@ -793,6 +831,57 @@ async function loadLogs() {
         </template>
       </el-table>
     </el-drawer>
+
+    <el-drawer v-model="chunksVisible" title="切片详情" size="760px">
+      <div v-if="chunksDocument" class="chunk-doc">
+        <div class="chunk-doc__row">
+          <span class="chunk-doc__label">文件：</span>{{ chunksDocument.file_name }}
+        </div>
+        <div class="chunk-doc__row">
+          <span class="chunk-doc__label">路径：</span>{{ chunksDocument.file_path || '-' }}
+        </div>
+        <div class="chunk-doc__row">
+          <span class="chunk-doc__label">状态：</span>
+          <el-tag :type="documentStatusTagType(chunksDocument.status)" size="small">
+            {{ documentStatusLabel(chunksDocument.status) }}
+          </el-tag>
+          <span class="chunk-doc__count">共 {{ chunksTotal }} 个切片</span>
+        </div>
+      </div>
+
+      <el-empty
+        v-if="!chunksLoading && chunks.length === 0"
+        description="暂无切片，请先解析并索引该文档"
+      />
+      <div v-else v-loading="chunksLoading" class="chunk-list">
+        <article v-for="chunk in chunks" :key="chunk.id" class="chunk-item">
+          <header class="chunk-item__header">
+            <span class="chunk-item__index">切片 #{{ chunk.chunk_index + 1 }}</span>
+            <span class="chunk-item__meta">
+              <el-tag size="small" type="info">命中 {{ chunk.hit_count }} 次</el-tag>
+              <span v-if="chunk.metadata?.table_name" class="chunk-item__table">
+                表：{{ chunk.metadata.table_name }}
+              </span>
+            </span>
+          </header>
+          <pre class="chunk-item__content">{{ chunk.content }}</pre>
+          <footer class="chunk-item__source">
+            来源：{{ chunk.source_name || chunksDocument?.file_name || '-' }} ·
+            {{ chunksDocument?.file_path || '-' }}
+          </footer>
+        </article>
+      </div>
+
+      <div v-if="chunksTotal > CHUNK_PAGE_SIZE" class="chunk-pagination">
+        <el-pagination
+          v-model:current-page="chunksPage"
+          :page-size="CHUNK_PAGE_SIZE"
+          :total="chunksTotal"
+          layout="total, prev, pager, next"
+          @current-change="loadChunks"
+        />
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -890,5 +979,93 @@ async function loadLogs() {
 .logs-toolbar__source {
   color: #526079;
   font-size: 13px;
+}
+
+.chunk-doc {
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  background: #f7f9fc;
+  border-radius: 8px;
+}
+
+.chunk-doc__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: #374151;
+  font-size: 13px;
+  line-height: 1.9;
+  word-break: break-all;
+}
+
+.chunk-doc__label {
+  flex-shrink: 0;
+  color: #8a94a8;
+}
+
+.chunk-doc__count {
+  margin-left: 12px;
+  color: #8a94a8;
+}
+
+.chunk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chunk-item {
+  padding: 12px 14px;
+  border: 1px solid #e8ecf3;
+  border-radius: 8px;
+}
+
+.chunk-item__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.chunk-item__index {
+  color: #17233d;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.chunk-item__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chunk-item__table {
+  color: #526079;
+  font-size: 12px;
+}
+
+.chunk-item__content {
+  max-height: 260px;
+  margin: 0;
+  overflow: auto;
+  color: #374151;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chunk-item__source {
+  margin-top: 8px;
+  color: #8a94a8;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.chunk-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
 }
 </style>

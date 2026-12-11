@@ -47,6 +47,27 @@ export interface KnowledgeDocumentList {
   page_size: number
 }
 
+export interface KnowledgeChunk {
+  id: number
+  document_id: number
+  chunk_index: number
+  content: string
+  source_type: string | null
+  source_name: string | null
+  system_name: string | null
+  metadata: Record<string, any>
+  hit_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface KnowledgeChunkList {
+  items: KnowledgeChunk[]
+  total: number
+  page: number
+  page_size: number
+}
+
 export interface SyncLog {
   id: number
   source_id: number

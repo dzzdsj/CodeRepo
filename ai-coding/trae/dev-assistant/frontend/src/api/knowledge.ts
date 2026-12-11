@@ -1,4 +1,5 @@
 import type {
+  KnowledgeChunkList,
   KnowledgeDocument,
   KnowledgeDocumentList,
   KnowledgeSource,
@@ -102,4 +103,16 @@ export function runKnowledgeReconciliation(): Promise<ReconcileResult> {
   return request<ReconcileResult>('/api/v1/knowledge/reconciliation', {
     method: 'POST',
   })
+}
+
+export function listKnowledgeDocumentChunks(
+  documentId: number,
+  params: { page?: number; pageSize?: number } = {},
+): Promise<KnowledgeChunkList> {
+  const search = new URLSearchParams()
+  search.set('page', String(params.page ?? 1))
+  search.set('page_size', String(params.pageSize ?? 10))
+  return request<KnowledgeChunkList>(
+    `/api/v1/knowledge/documents/${documentId}/chunks?${search.toString()}`,
+  )
 }
