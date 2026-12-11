@@ -2,9 +2,16 @@ import hashlib
 import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 
 _TOKEN_RE = re.compile(r"[\w\u4e00-\u9fff]+")
+
+
+@dataclass
+class ScoredDoc:
+    document: str
+    score: float
 
 
 def _cosine(left: list[float], right: list[float]) -> float:
@@ -42,6 +49,17 @@ class ChatProvider(ABC):
     @abstractmethod
     def chat_stream(self, messages: list[dict], **opts) -> AsyncIterator[str]:
         """流式聊天，逐 token/字符 yield 文本片段。"""
+
+
+class LLMProvider(ChatProvider, EmbeddingProvider, RerankProvider, ABC):
+    """统一 LLM 适配接口，覆盖 chat / chat_stream / embedding / rerank。"""
+
+    async def embedding(self, texts: list[str]) -> list[list[float]]:
+        return self.embed(texts)
+
+    async def rerank_docs(self, query: str, documents: list[str]) -> list[ScoredDoc]:
+        scores = self.rerank(query, documents)
+        return [ScoredDoc(document=doc, score=score) for doc, score in zip(documents, scores)]
 
 
 class MockEmbeddingProvider(EmbeddingProvider):
@@ -97,3 +115,34 @@ class MockChatProvider(ChatProvider):
         text = self._response
         for index in range(0, len(text), self._chunk_size):
             yield text[index : index + self._chunk_size]
+
+
+class MockProvider(LLMProvider):
+    """统一 Mock 适配器：覆盖 chat / chat_stream / embedding / rerank，便于离线开发与回归。"""
+
+    def __init__(
+        self,
+        response: str | None = None,
+        chunk_size: int = 2,
+        embedding_dim: int = 64,
+    ):
+        self.dimension = embedding_dim
+        self._embedder = MockEmbeddingProvider(dimension=embedding_dim)
+        self._chat = MockChatProvider(response=response, chunk_size=chunk_size)
+
+    async def chat(self, messages: list[dict], **opts) -> str:
+        return await self._chat.chat(messages, **opts)
+
+    async def chat_stream(self, messages: list[dict], **opts) -> AsyncIterator[str]:
+        async for chunk in self._chat.chat_stream(messages, **opts):
+            yield chunk
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        return self._embedder.embed(texts)
+
+    def rerank(self, query: str, documents: list[str]) -> list[float]:
+        if not documents:
+            return []
+        query_vector = self._embedder.embed([query])[0]
+        document_vectors = self._embedder.embed(documents)
+        return [max(0.0, _cosine(query_vector, vector)) for vector in document_vectors]

@@ -37,6 +37,16 @@ provider:
   api_key: null
   headers: {}
   timeout: 60.0
+  # 内网自定义协议（chat_provider/embedding_provider = internal_custom 时生效）
+  internal_chat_url: null
+  internal_chat_method: POST
+  internal_request_template: null
+  internal_response_path: data.content
+  internal_stream: false
+  internal_stream_path: delta.content
+  internal_embedding_url: null
+  internal_embedding_request_template: null
+  internal_embedding_response_path: data.embeddings
 vector_store:
   backend: chroma
   chroma_path: ./.chroma

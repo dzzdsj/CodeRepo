@@ -58,6 +58,16 @@ class ProviderSettings(BaseModel):
     api_key: str | None = None
     headers: dict[str, str] = Field(default_factory=dict)
     timeout: float = 60.0
+    # 内网自定义协议配置（chat_provider / embedding_provider = internal_custom 时生效）
+    internal_chat_url: str | None = None
+    internal_chat_method: str = "POST"
+    internal_request_template: str | None = None
+    internal_response_path: str = "data.content"
+    internal_stream: bool = False
+    internal_stream_path: str = "delta.content"
+    internal_embedding_url: str | None = None
+    internal_embedding_request_template: str | None = None
+    internal_embedding_response_path: str = "data.embeddings"
 
 
 class VectorStoreSettings(BaseModel):

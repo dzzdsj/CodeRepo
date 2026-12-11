@@ -189,6 +189,7 @@ M4 闭环、统计与优化（M4-01/02 依赖 M2-09；M4-04/05 依赖 M2、M3 �
 
 | 日期 | 任务号 | 动作 | 负责人 | 说明 |
 | --- | --- | --- | --- | --- |
+| 2026-12-11 | M0-05 | 前端补充 | AI | 补强 ChatProvider 层：新增统一 `LLMProvider` ABC、`MockProvider`、`OpenAICompatibleEmbeddingProvider`/`OpenAICompatibleProvider`、`InternalCustomProvider`（自定义 HTTP 协议模板+响应路径），统一工厂 `get_llm_provider` 含组合适配器；配置新增 internal_* 系列；新增 20 项 provider 单测，全量 134 项通过 |
 | 2026-12-11 | M0-05、M2-05 | 本地验证 | AI | 新增 ChatProvider + Mock（流式分块）+ OpenAI 兼容适配器（httpx）、配置项 chat_provider/base_url/api_key/headers/timeout/chat_model；实现 chat_service 编排：检索→上下文→流式生成→引用回填→消息落库；新增 SSE 接口 `POST /chat/sessions/{id}/messages:stream` 与消息历史接口；后端 114 项测试通过 |
 | 2026-12-11 | M2-05 | 开始 | AI | 实现 SSE 流式问答，含模型异常降级、客户端断连清理、消息与引用持久化 |
 | 2026-12-11 | M0-05 | 开始 | AI | 补齐 LLM Provider 的 chat / chat_stream 抽象与 Mock / OpenAI 兼容实现 |
