@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Iterator
 
@@ -297,3 +298,119 @@ def test_regular_user_can_read_citation_chunk(client, db_session):
 
     assert response.status_code == 200
     assert response.json()["data"]["content"] == "登录接口使用 JWT 鉴权"
+
+
+HISTORY = [
+    {"role": "user", "content": "介绍一下登录接口"},
+    {"role": "assistant", "content": "登录接口使用 JWT 鉴权。"},
+]
+
+
+def test_rewrite_question_uses_history(monkeypatch):
+    from app.providers.base import MockChatProvider
+    from app.services import chat_service
+
+    monkeypatch.setattr(
+        chat_service,
+        "get_chat_provider",
+        lambda settings: MockChatProvider(response="登录接口如何调用？"),
+    )
+
+    result = asyncio.run(
+        chat_service.rewrite_question(get_settings(), "它怎么调用？", HISTORY)
+    )
+
+    assert result == "登录接口如何调用？"
+
+
+def test_rewrite_question_without_history_returns_original(monkeypatch):
+    from app.services import chat_service
+
+    class ExplodingProvider:
+        async def chat(self, *args, **kwargs):
+            raise AssertionError("无历史时不应调用模型")
+
+    monkeypatch.setattr(chat_service, "get_chat_provider", lambda settings: ExplodingProvider())
+
+    assert asyncio.run(chat_service.rewrite_question(get_settings(), "登录接口", [])) == "登录接口"
+
+
+def test_rewrite_question_falls_back_on_provider_error(monkeypatch):
+    from app.services import chat_service
+
+    class BrokenProvider:
+        async def chat(self, *args, **kwargs):
+            raise RuntimeError("model down")
+
+    monkeypatch.setattr(chat_service, "get_chat_provider", lambda settings: BrokenProvider())
+
+    result = asyncio.run(chat_service.rewrite_question(get_settings(), "它怎么调用？", HISTORY))
+
+    assert result == "它怎么调用？"
+
+
+def test_rewrite_question_strips_quotes_and_falls_back_on_empty(monkeypatch):
+    from app.providers.base import MockChatProvider
+    from app.services import chat_service
+
+    monkeypatch.setattr(
+        chat_service,
+        "get_chat_provider",
+        lambda settings: MockChatProvider(response='“登录接口如何调用？”'),
+    )
+    assert (
+        asyncio.run(chat_service.rewrite_question(get_settings(), "它怎么调用？", HISTORY))
+        == "登录接口如何调用？"
+    )
+
+    monkeypatch.setattr(
+        chat_service,
+        "get_chat_provider",
+        lambda settings: MockChatProvider(response="   "),
+    )
+    assert (
+        asyncio.run(chat_service.rewrite_question(get_settings(), "它怎么调用？", HISTORY))
+        == "它怎么调用？"
+    )
+
+
+def test_stream_uses_rewritten_question_for_retrieval(client, db_session, monkeypatch):
+    from app.providers.base import MockChatProvider
+    from app.services import chat_service, retrieval_service
+
+    add_user(db_session)
+    session_id = client.post(
+        "/api/v1/chat/sessions", headers=auth_headers(client)
+    ).json()["data"]["id"]
+    db_session.add_all(
+        [
+            Message(session_id=session_id, role="user", content="介绍一下登录接口"),
+            Message(session_id=session_id, role="assistant", content="登录接口使用 JWT 鉴权。"),
+        ]
+    )
+    db_session.commit()
+
+    captured: dict[str, str] = {}
+
+    def fake_retrieve(db, settings, query, top_k=None, filters=None):
+        captured["query"] = query
+        return type(
+            "Outcome", (), {"fallback": True, "message": "未找到相关内容", "related": []}
+        )()
+
+    monkeypatch.setattr(retrieval_service, "retrieve", fake_retrieve)
+    monkeypatch.setattr(
+        chat_service,
+        "get_chat_provider",
+        lambda settings: MockChatProvider(response="登录接口如何调用？"),
+    )
+
+    with client.stream(
+        "POST",
+        f"/api/v1/chat/sessions/{session_id}/messages:stream",
+        headers=auth_headers(client),
+        json={"question": "它怎么调用？"},
+    ) as response:
+        consume_sse(response)
+
+    assert captured["query"] == "登录接口如何调用？"

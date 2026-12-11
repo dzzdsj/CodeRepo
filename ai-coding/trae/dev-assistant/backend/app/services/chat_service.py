@@ -19,6 +19,11 @@ _CITATION_RE = re.compile(r"\[(\d+)\]")
 DEGRADATION_MESSAGE = (
     "模型服务暂不可用，以下为检索到的相关内容，请参考：\n\n"
 )
+REWRITE_PROMPT = (
+    "你是一个检索问句改写器。请结合对话历史，把用户的最新问题改写成一个不依赖上下文、"
+    "可独立用于知识库检索的完整问句，补全其中的指代（如“它”“这个接口”）与省略信息。"
+    "只输出改写后的问句本身，不要解释、不要加引号。若最新问题本身已完整，则原样输出。"
+)
 
 
 def _list_history(db: Session, session_id: int, limit: int) -> list[dict]:
@@ -87,6 +92,24 @@ def _build_chat_messages(system_prompt: str, question: str, history: list[dict])
     return messages
 
 
+async def rewrite_question(
+    settings: Settings, question: str, history: list[dict]
+) -> str:
+    """基于最近历史把追问改写为独立检索问句；无历史或模型失败时降级用原问题。"""
+    if not history:
+        return question
+    messages = [{"role": "system", "content": REWRITE_PROMPT}]
+    messages.extend(history)
+    messages.append({"role": "user", "content": f"最新问题：{question}"})
+    try:
+        provider = get_chat_provider(settings)
+        rewritten = await provider.chat(messages, temperature=0.0)
+    except Exception:
+        return question
+    normalized = (rewritten or "").strip().strip('"').strip("“”").strip()
+    return normalized or question
+
+
 async def stream_answer(
     db: Session,
     settings: Settings,
@@ -98,15 +121,19 @@ async def stream_answer(
     question = (question or "").strip()
     session_service.update_title_from_question(db, chat_session, question)
 
-    # 1. 检索
+    # 1. 加载历史并改写检索问句（失败降级用原问题）
+    history = _list_history(db, chat_session.id, settings.chat.history_turns)
+    search_question = await rewrite_question(settings, question, history)
+
+    # 2. 检索
     started = monotonic()
-    outcome = retrieval_service.retrieve(db, settings, question)
+    outcome = retrieval_service.retrieve(db, settings, search_question)
     latency_ms = int((monotonic() - started) * 1000)
 
-    # 2. 先持久化用户消息
+    # 3. 先持久化用户消息
     user_message = _save_message(db, chat_session.id, "user", question)
 
-    # 3. 兜底：检索无可靠结果
+    # 4. 兜底：检索无可靠结果
     if outcome.fallback:
         answer = outcome.message
         if outcome.related:
@@ -129,17 +156,16 @@ async def stream_answer(
         yield {"done": True, "latency_ms": latency_ms}
         return
 
-    # 4. 上下文组装
+    # 5. 上下文组装
     assembly = context_service.assemble_context(
         outcome.hits, settings.chat.max_context_tokens
     )
     prompt = context_service.build_prompt(question, assembly.context)
 
-    # 5. 取历史（不含当前用户消息），与系统提示拼接
-    history = _list_history(db, chat_session.id, settings.chat.history_turns)
+    # 6. 拼接历史（history 已在改写前加载，不含当前问题）
     messages = _build_chat_messages(context_service.SYSTEM_PROMPT, question, history)
 
-    # 6. 流式生成
+    # 7. 流式生成
     full_answer = ""
     try:
         provider = get_chat_provider(settings)
