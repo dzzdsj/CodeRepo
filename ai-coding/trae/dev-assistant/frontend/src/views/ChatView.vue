@@ -7,8 +7,10 @@ import {
   EditPen,
   Plus,
   Promotion,
+  VideoPause,
 } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import 'highlight.js/styles/github.css'
 import { computed, nextTick, onMounted, ref } from 'vue'
 
 import {
@@ -22,7 +24,7 @@ import { submitMessageFeedback } from '@/api/feedback'
 import { getKnowledgeChunk } from '@/api/knowledge'
 import type { ChatMessage, ChatSession, Citation, FeedbackType } from '@/types/chat'
 import type { KnowledgeChunk } from '@/types/knowledge'
-import { parseCitationSegments } from '@/utils/citations'
+import { renderMarkdown } from '@/utils/markdown'
 
 const sessions = ref<ChatSession[]>([])
 const activeSessionId = ref<number | null>(null)
@@ -30,6 +32,8 @@ const messages = ref<ChatMessage[]>([])
 const question = ref('')
 const sending = ref(false)
 const degradedNotice = ref('')
+const errorNotice = ref('')
+let abortController: AbortController | null = null
 const loadingSessions = ref(false)
 const loadingMessages = ref(false)
 const messageListRef = ref<HTMLElement | null>(null)
@@ -161,13 +165,17 @@ async function removeSession(session: ChatSession) {
   }
 }
 
-async function reloadAfterStream(sessionId: number) {
+async function refreshSessions() {
   try {
     const data = await listChatSessions()
     sessions.value = data.items
   } catch {
     // 会话列表刷新失败不阻塞问答展示
   }
+}
+
+async function reloadAfterStream(sessionId: number) {
+  await refreshSessions()
   if (activeSessionId.value !== sessionId) {
     return
   }
@@ -188,7 +196,11 @@ async function handleSend() {
   const sessionId = activeSessionId.value
   question.value = ''
   degradedNotice.value = ''
+  errorNotice.value = ''
   sending.value = true
+
+  const controller = new AbortController()
+  abortController = controller
 
   const now = new Date().toISOString()
   messages.value.push({
@@ -214,38 +226,73 @@ async function handleSend() {
 
   let streamError = ''
   try {
-    await streamChatMessage(sessionId, text, {
-      onToken(token) {
-        assistant.content += token
-        void scrollToBottom()
+    await streamChatMessage(
+      sessionId,
+      text,
+      {
+        onToken(token) {
+          assistant.content += token
+          void scrollToBottom()
+        },
+        onCitations(citations) {
+          assistant.citations = citations
+        },
+        onDegraded(message, replace) {
+          degradedNotice.value = message
+          if (replace) {
+            assistant.content = ''
+          }
+        },
+        onError(message) {
+          streamError = message
+        },
       },
-      onCitations(citations) {
-        assistant.citations = citations
-      },
-      onDegraded(message, replace) {
-        degradedNotice.value = message
-        if (replace) {
-          assistant.content = ''
-        }
-      },
-      onError(message) {
-        streamError = message
-      },
-    })
+      controller.signal,
+    )
   } catch (error) {
-    streamError = errorMessage(error)
-    assistant.content = assistant.content || `回答失败：${streamError}`
-  } finally {
-    sending.value = false
-    if (streamError) {
-      ElMessage.error(streamError)
+    if (!controller.signal.aborted) {
+      streamError = errorMessage(error)
     }
-    await reloadAfterStream(sessionId)
+  } finally {
+    const aborted = controller.signal.aborted
+    abortController = null
+    sending.value = false
+    if (aborted) {
+      // 主动停止：后端未保存助手消息，保留已输出片段，不回读消息列表
+      if (assistant.content) {
+        ElMessage.info('已停止生成')
+      } else {
+        messages.value = messages.value.filter((item) => item.id !== assistant.id)
+      }
+      await refreshSessions()
+    } else if (streamError) {
+      errorNotice.value = streamError
+      if (!assistant.content) {
+        assistant.content = `回答失败：${streamError}`
+      }
+      ElMessage.error(streamError)
+      await reloadAfterStream(sessionId)
+    } else {
+      await reloadAfterStream(sessionId)
+    }
   }
 }
 
-function segments(content: string) {
-  return parseCitationSegments(content)
+function stopStreaming() {
+  abortController?.abort()
+}
+
+function handleMessageClick(event: MouseEvent, message: ChatMessage) {
+  const target = event.target as HTMLElement | null
+  const element = target?.closest<HTMLElement>('[data-citation-ref]')
+  if (!element) {
+    return
+  }
+  const refNo = Number(element.dataset.citationRef)
+  if (!Number.isFinite(refNo)) {
+    return
+  }
+  void openCitation(citationFor(message, refNo), refNo)
 }
 
 function citationFor(message: ChatMessage, refNo: number): Citation | undefined {
@@ -391,6 +438,16 @@ onMounted(async () => {
         @close="degradedNotice = ''"
       />
 
+      <el-alert
+        v-if="errorNotice"
+        class="chat-panel__alert"
+        :title="errorNotice"
+        type="error"
+        show-icon
+        :closable="true"
+        @close="errorNotice = ''"
+      />
+
       <div ref="messageListRef" v-loading="loadingMessages" class="chat-messages">
         <el-empty
           v-if="!messages.length && !loadingMessages"
@@ -410,22 +467,13 @@ onMounted(async () => {
             >
               正在思考…
             </p>
-            <p v-else class="chat-message__text">
-              <template
-                v-for="(segment, index) in segments(message.content)"
-                :key="index"
-              >
-                <span v-if="segment.type === 'text'">{{ segment.text }}</span>
-                <button
-                  v-else
-                  type="button"
-                  class="citation-ref"
-                  @click="openCitation(citationFor(message, segment.refNo), segment.refNo)"
-                >
-                  [{{ segment.refNo }}]
-                </button>
-              </template>
-            </p>
+            <div
+              v-else-if="message.role === 'assistant'"
+              class="chat-message__text markdown-body"
+              @click="handleMessageClick($event, message)"
+              v-html="renderMarkdown(message.content)"
+            />
+            <div v-else class="chat-message__text">{{ message.content }}</div>
           </div>
           <div
             v-if="message.role === 'assistant' && message.citations.length"
@@ -493,11 +541,16 @@ onMounted(async () => {
           @keydown.enter.exact.prevent="handleSend"
         />
         <div class="chat-input__actions">
-          <span class="chat-input__hint">回答生成中不可发送</span>
+          <span class="chat-input__hint">
+            {{ sending ? '正在生成回答，可点击停止' : 'Enter 发送，Shift+Enter 换行' }}
+          </span>
+          <el-button v-if="sending" :icon="VideoPause" @click="stopStreaming">
+            停止
+          </el-button>
           <el-button
+            v-else
             type="primary"
             :icon="Promotion"
-            :loading="sending"
             :disabled="!canSend"
             @click="handleSend"
           >
@@ -721,11 +774,11 @@ onMounted(async () => {
 .chat-message--assistant .chat-message__bubble {
   background: #fff;
   border: 1px solid #e8ecf3;
-  white-space: pre-wrap;
 }
 
 .chat-message__text {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .chat-message__pending {
@@ -733,7 +786,103 @@ onMounted(async () => {
   color: #8a94a8;
 }
 
-.citation-ref {
+.markdown-body :deep(p) {
+  margin: 0 0 8px;
+}
+
+.markdown-body :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.markdown-body :deep(h1),
+.markdown-body :deep(h2),
+.markdown-body :deep(h3),
+.markdown-body :deep(h4) {
+  margin: 14px 0 8px;
+  color: #17233d;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.markdown-body :deep(h1:first-child),
+.markdown-body :deep(h2:first-child),
+.markdown-body :deep(h3:first-child) {
+  margin-top: 0;
+}
+
+.markdown-body :deep(ul),
+.markdown-body :deep(ol) {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+
+.markdown-body :deep(li) {
+  margin: 2px 0;
+}
+
+.markdown-body :deep(blockquote) {
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-left: 3px solid #dde4f2;
+  color: #526079;
+}
+
+.markdown-body :deep(a) {
+  color: #315efb;
+  word-break: break-all;
+}
+
+.markdown-body :deep(code) {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f4f7ff;
+  color: #d6336c;
+  font-family: "JetBrains Mono", Menlo, monospace;
+  font-size: 12.5px;
+}
+
+.markdown-body :deep(pre) {
+  margin: 8px 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: #f6f8fc;
+  line-height: 1.6;
+}
+
+.markdown-body :deep(pre code) {
+  padding: 0;
+  background: transparent;
+  color: #1f2b45;
+  font-size: 12.5px;
+}
+
+.markdown-body :deep(table) {
+  width: 100%;
+  margin: 8px 0;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.markdown-body :deep(th),
+.markdown-body :deep(td) {
+  padding: 6px 10px;
+  border: 1px solid #e8ecf3;
+  text-align: left;
+}
+
+.markdown-body :deep(th) {
+  background: #f6f8fc;
+  color: #17233d;
+}
+
+.markdown-body :deep(hr) {
+  margin: 12px 0;
+  border: 0;
+  border-top: 1px solid #e8ecf3;
+}
+
+.markdown-body :deep(.citation-ref) {
   padding: 0 2px;
   border: 0;
   background: transparent;
@@ -744,7 +893,7 @@ onMounted(async () => {
   cursor: pointer;
 }
 
-.citation-ref:hover {
+.markdown-body :deep(.citation-ref:hover) {
   text-decoration: underline;
 }
 
