@@ -39,5 +39,12 @@ scheduler:
   hour: 2
   minute: 0
   timezone: Asia/Shanghai
+retrieval:
+  top_k: 10
+  threshold: 0.4
+  vector_weight: 0.7
+  keyword_weight: 0.3
+  rerank_top_n: 6
+  keyword_like_fallback: true
 initial_admin_username: null
 initial_admin_password: null

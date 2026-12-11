@@ -66,6 +66,15 @@ class SchedulerSettings(BaseModel):
     timezone: str = "Asia/Shanghai"
 
 
+class RetrievalSettings(BaseModel):
+    top_k: int = Field(default=10, ge=1, le=100)
+    threshold: float = Field(default=0.4, ge=0.0, le=1.0)
+    vector_weight: float = Field(default=0.7, ge=0.0, le=1.0)
+    keyword_weight: float = Field(default=0.3, ge=0.0, le=1.0)
+    rerank_top_n: int = Field(default=6, ge=1, le=100)
+    keyword_like_fallback: bool = True
+
+
 class Settings(BaseSettings):
     name: str = "dev-assistant"
     version: str = "0.1.0"
@@ -78,6 +87,7 @@ class Settings(BaseSettings):
     provider: ProviderSettings = Field(default_factory=ProviderSettings)
     vector_store: VectorStoreSettings = Field(default_factory=VectorStoreSettings)
     scheduler: SchedulerSettings = Field(default_factory=SchedulerSettings)
+    retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
     initial_admin_username: str | None = None
     initial_admin_password: str | None = None
 
