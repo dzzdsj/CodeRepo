@@ -1,0 +1,170 @@
+{
+  "version": "v1",
+  "corpus_dir": "corpus",
+  "top_k": 5,
+  "cases": [
+    {
+      "id": "q01",
+      "question": "登录接口返回的 access_token 有效期是多久？",
+      "expected_files": ["auth.md"],
+      "expected_keywords": ["120"]
+    },
+    {
+      "id": "q02",
+      "question": "管理员和普通用户在接口权限上有什么区别？",
+      "expected_files": ["auth.md"]
+    },
+    {
+      "id": "q03",
+      "question": "用户名或密码错误时会返回什么错误码？",
+      "expected_files": ["auth.md"],
+      "expected_keywords": ["40101"]
+    },
+    {
+      "id": "q04",
+      "question": "被禁用的账号还能登录系统吗？",
+      "expected_files": ["auth.md"]
+    },
+    {
+      "id": "q05",
+      "question": "上传接口允许哪些文件扩展名？",
+      "expected_files": ["upload.md"]
+    },
+    {
+      "id": "q06",
+      "question": "上传文件超过大小限制会返回什么错误码？",
+      "expected_files": ["upload.md"],
+      "expected_keywords": ["41301"]
+    },
+    {
+      "id": "q07",
+      "question": "上传的文件落盘时是怎么命名的？",
+      "expected_files": ["upload.md"]
+    },
+    {
+      "id": "q08",
+      "question": "PDF 和 Word 文档分别用什么库解析？",
+      "expected_files": ["parsing.md"]
+    },
+    {
+      "id": "q09",
+      "question": "Excel 文档解析时按什么维度切分？",
+      "expected_files": ["parsing.md"],
+      "expected_keywords": ["sheet"]
+    },
+    {
+      "id": "q10",
+      "question": "解析失败时文档状态会变成什么？",
+      "expected_files": ["parsing.md"]
+    },
+    {
+      "id": "q11",
+      "question": "切片大小和重叠的默认参数是多少？",
+      "expected_files": ["chunking.md"]
+    },
+    {
+      "id": "q12",
+      "question": "切片会写入哪些元数据字段？",
+      "expected_files": ["chunking.md"]
+    },
+    {
+      "id": "q13",
+      "question": "向量索引时 MySQL 与 Chroma 是如何双写的？",
+      "expected_files": ["indexing.md"],
+      "expected_keywords": ["upsert"]
+    },
+    {
+      "id": "q14",
+      "question": "Chroma 写入失败后文档状态是什么？",
+      "expected_files": ["indexing.md"],
+      "expected_keywords": ["index_failed"]
+    },
+    {
+      "id": "q15",
+      "question": "重复执行索引会不会产生重复向量？",
+      "expected_files": ["indexing.md"]
+    },
+    {
+      "id": "q16",
+      "question": "混合检索中向量权重和关键词权重默认是多少？",
+      "expected_files": ["retrieval.md"],
+      "expected_keywords": ["0.7"]
+    },
+    {
+      "id": "q17",
+      "question": "非 MySQL 环境如何兜底关键词检索？",
+      "expected_files": ["retrieval.md"],
+      "expected_keywords": ["2-gram"]
+    },
+    {
+      "id": "q18",
+      "question": "重排分数低于阈值时系统会怎么回答？",
+      "expected_files": ["retrieval.md"]
+    },
+    {
+      "id": "q19",
+      "question": "流式问答接口会下发哪些 SSE 事件？",
+      "expected_files": ["chat-api.md"],
+      "expected_keywords": ["degraded"]
+    },
+    {
+      "id": "q20",
+      "question": "会话标题是怎么自动生成的？",
+      "expected_files": ["chat-api.md"]
+    },
+    {
+      "id": "q21",
+      "question": "多轮追问时问题改写失败会怎样处理？",
+      "expected_files": ["chat-api.md"]
+    },
+    {
+      "id": "q22",
+      "question": "如何重新生成某一条已经生成的回答？",
+      "expected_files": ["chat-api.md"]
+    },
+    {
+      "id": "q23",
+      "question": "上下文片段是如何编号并在答案中标注引用的？",
+      "expected_files": ["citations.md"]
+    },
+    {
+      "id": "q24",
+      "question": "点击引用查看原文调用的是哪个接口？",
+      "expected_files": ["citations.md"],
+      "expected_keywords": ["chunks"]
+    },
+    {
+      "id": "q25",
+      "question": "反馈接口支持哪几种反馈类型？",
+      "expected_files": ["citations.md"]
+    },
+    {
+      "id": "q26",
+      "question": "增量同步如何判断文件内容是否变更？",
+      "expected_files": ["sync.md"],
+      "expected_keywords": ["content_hash"]
+    },
+    {
+      "id": "q27",
+      "question": "同步任务每天什么时候自动执行？",
+      "expected_files": ["sync.md"],
+      "expected_keywords": ["APScheduler"]
+    },
+    {
+      "id": "q28",
+      "question": "Nginx 部署 SSE 流式接口需要注意什么？",
+      "expected_files": ["deploy.md"],
+      "expected_keywords": ["proxy_buffering"]
+    },
+    {
+      "id": "q29",
+      "question": "表设计文档解析支持哪几种写法？",
+      "expected_files": ["tables.md"]
+    },
+    {
+      "id": "q30",
+      "question": "Swagger 文档解析后会写入哪张表？",
+      "expected_files": ["swagger.md"]
+    }
+  ]
+}
