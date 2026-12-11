@@ -219,3 +219,81 @@ def test_client_disconnect_does_not_crash(client, db_session):
         json={"question": "登录接口"},
     ) as response:
         assert response.status_code == 200
+
+
+def test_stream_dedupes_repeated_citation_refs(client, db_session, monkeypatch):
+    from app.providers.base import MockChatProvider
+    from app.services import chat_service
+
+    add_user(db_session)
+    add_indexed_document(db_session, get_settings(), chunks=["登录接口使用 JWT 鉴权"])
+    session_id = client.post("/api/v1/chat/sessions", headers=auth_headers(client)).json()["data"]["id"]
+
+    monkeypatch.setattr(
+        chat_service,
+        "get_chat_provider",
+        lambda settings: MockChatProvider(response="根据 [1] 与 [1] 以及 [9] 的内容作答。"),
+    )
+
+    with client.stream(
+        "POST",
+        f"/api/v1/chat/sessions/{session_id}/messages:stream",
+        headers=auth_headers(client),
+        json={"question": "登录接口"},
+    ) as response:
+        body = consume_sse(response)
+
+    events = [
+        json.loads(line[6:])
+        for line in body.splitlines()
+        if line.startswith("data: ")
+    ]
+    citation_events = [event for event in events if "citations" in event]
+    assert len(citation_events[-1]["citations"]) == 1
+    assert citation_events[-1]["citations"][0]["ref_no"] == 1
+
+
+def test_history_messages_include_citation_sources(client, db_session, monkeypatch):
+    from app.providers.base import MockChatProvider
+    from app.services import chat_service
+
+    add_user(db_session)
+    add_indexed_document(db_session, get_settings(), chunks=["登录接口使用 JWT 鉴权"])
+    session_id = client.post("/api/v1/chat/sessions", headers=auth_headers(client)).json()["data"]["id"]
+
+    monkeypatch.setattr(
+        chat_service,
+        "get_chat_provider",
+        lambda settings: MockChatProvider(response="根据 [1] 的内容作答。"),
+    )
+    with client.stream(
+        "POST",
+        f"/api/v1/chat/sessions/{session_id}/messages:stream",
+        headers=auth_headers(client),
+        json={"question": "登录接口"},
+    ) as response:
+        consume_sse(response)
+
+    response = client.get(
+        f"/api/v1/chat/sessions/{session_id}/messages", headers=auth_headers(client)
+    )
+    assert response.status_code == 200
+    items = response.json()["data"]["items"]
+    assistant = [item for item in items if item["role"] == "assistant"][-1]
+    assert assistant["citations"]
+    citation = assistant["citations"][0]
+    assert citation["ref_no"] == 1
+    assert citation["chunk_id"] > 0
+    assert citation["title"] == "doc.md"
+    assert citation["path"] == "/tmp/doc.md"
+
+
+def test_regular_user_can_read_citation_chunk(client, db_session):
+    add_user(db_session)
+    add_indexed_document(db_session, get_settings(), chunks=["登录接口使用 JWT 鉴权"])
+    chunk = db_session.query(Chunk).first()
+
+    response = client.get(f"/api/v1/knowledge/chunks/{chunk.id}", headers=auth_headers(client))
+
+    assert response.status_code == 200
+    assert response.json()["data"]["content"] == "登录接口使用 JWT 鉴权"

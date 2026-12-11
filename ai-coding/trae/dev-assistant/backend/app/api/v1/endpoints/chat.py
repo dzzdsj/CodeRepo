@@ -10,6 +10,7 @@ from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.models.message import Message
 from app.schemas.chat import (
+    CitationResponse,
     MessageListResponse,
     MessageResponse,
     MessageStreamRequest,
@@ -79,9 +80,23 @@ def list_messages(
         .scalars()
         .all()
     )
+    citation_map = chat_service.load_message_citations(db, [item.id for item in items])
     return ApiResponse(
         data=MessageListResponse(
-            items=[MessageResponse.model_validate(item) for item in items]
+            items=[
+                MessageResponse(
+                    id=item.id,
+                    session_id=item.session_id,
+                    role=item.role,
+                    content=item.content,
+                    created_at=item.created_at,
+                    citations=[
+                        CitationResponse(**citation)
+                        for citation in citation_map.get(item.id, [])
+                    ],
+                )
+                for item in items
+            ]
         )
     )
 

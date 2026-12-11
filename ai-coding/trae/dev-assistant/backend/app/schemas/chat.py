@@ -27,12 +27,20 @@ class MessageStreamRequest(BaseModel):
     question: str = Field(min_length=1)
 
 
+class CitationResponse(BaseModel):
+    ref_no: int
+    chunk_id: int
+    title: str | None = None
+    path: str | None = None
+
+
 class MessageResponse(BaseModel):
     id: int
     session_id: int
     role: str
     content: str
     created_at: datetime
+    citations: list[CitationResponse] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
 

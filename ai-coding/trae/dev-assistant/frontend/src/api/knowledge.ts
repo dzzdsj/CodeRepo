@@ -1,4 +1,5 @@
 import type {
+  KnowledgeChunk,
   KnowledgeChunkList,
   KnowledgeDocument,
   KnowledgeDocumentList,
@@ -115,4 +116,8 @@ export function listKnowledgeDocumentChunks(
   return request<KnowledgeChunkList>(
     `/api/v1/knowledge/documents/${documentId}/chunks?${search.toString()}`,
   )
+}
+
+export function getKnowledgeChunk(chunkId: number): Promise<KnowledgeChunk> {
+  return request<KnowledgeChunk>(`/api/v1/knowledge/chunks/${chunkId}`)
 }

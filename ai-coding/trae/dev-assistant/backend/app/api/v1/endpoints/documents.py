@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_admin
+from app.api.deps import CurrentUser, require_admin
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.schemas.common import ApiResponse
@@ -111,7 +111,7 @@ def list_document_api_endpoints(
 @router.get("/chunks/{chunk_id}", response_model=ApiResponse[ChunkResponse])
 def get_chunk(
     chunk_id: int,
-    admin: Annotated[object, Depends(require_admin)],
+    current_user: CurrentUser,
     db: Session = Depends(get_db),
 ) -> ApiResponse[ChunkResponse]:
     chunk = document_service.get_chunk(db, chunk_id)

@@ -6,6 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.models.chunk import Chunk
+from app.models.document import Document
 from app.models.message import Message
 from app.models.message_citation import MessageCitation
 from app.models.session import ChatSession
@@ -42,15 +44,39 @@ def _save_message(db: Session, session_id: int, role: str, content: str) -> Mess
     return message
 
 
-def _extract_citations(answer: str, citations) -> list[dict]:
+def _extract_citations(answer: str, citations) -> list:
     """从答案中正则提取 [n] 并映射到对应切片元信息。"""
     ref_map = {citation.ref_no: citation for citation in citations}
     found = []
     for ref_str in _CITATION_RE.findall(answer):
         ref_no = int(ref_str)
-        if ref_no in ref_map and ref_no not in {item["ref_no"] for item in found}:
+        if ref_no in ref_map and ref_no not in {item.ref_no for item in found}:
             found.append(ref_map[ref_no])
     return found
+
+
+def load_message_citations(db: Session, message_ids: list[int]) -> dict[int, list[dict]]:
+    """按消息批量加载引用来源（标题与路径），用于历史消息展示。"""
+    if not message_ids:
+        return {}
+    rows = db.execute(
+        select(MessageCitation, Chunk, Document)
+        .join(Chunk, Chunk.id == MessageCitation.chunk_id)
+        .join(Document, Document.id == Chunk.document_id)
+        .where(MessageCitation.message_id.in_(message_ids))
+        .order_by(MessageCitation.ref_no.asc())
+    ).all()
+    citations: dict[int, list[dict]] = {}
+    for citation, _chunk, document in rows:
+        citations.setdefault(citation.message_id, []).append(
+            {
+                "ref_no": citation.ref_no,
+                "chunk_id": citation.chunk_id,
+                "title": document.file_name,
+                "path": document.file_path,
+            }
+        )
+    return citations
 
 
 def _build_chat_messages(system_prompt: str, question: str, history: list[dict]) -> list[dict]:
