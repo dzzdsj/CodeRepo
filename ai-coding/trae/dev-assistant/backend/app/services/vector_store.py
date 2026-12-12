@@ -96,15 +96,42 @@ class MemoryVectorStore:
 
 
 class ChromaVectorStore:
-    """Chroma 单节点适配器；chromadb 缺失时由上层标记 index_failed。"""
+    """Chroma 适配器，支持本地持久化与远程 HTTP 服务两种模式。"""
 
-    def __init__(self, path: str, collection: str) -> None:
+    def __init__(
+        self,
+        collection: str,
+        *,
+        path: str | None = None,
+        host: str | None = None,
+        port: int = 8001,
+        ssl: bool = False,
+    ) -> None:
         import chromadb
 
-        self._client = chromadb.PersistentClient(path=path)
+        if host:
+            self._client = chromadb.HttpClient(host=host, port=port, ssl=ssl)
+            self._mode = "http"
+        else:
+            if not path:
+                raise ValueError("ChromaVectorStore 需要 path（本地模式）或 host（HTTP 模式）")
+            self._client = chromadb.PersistentClient(path=path)
+            self._mode = "persistent"
         self._collection = self._client.get_or_create_collection(
             name=collection, metadata={"hnsw:space": "cosine"}
         )
+
+    def health_check(self) -> bool:
+        """心跳检测：返回 True 表示服务可达。"""
+        try:
+            self._client.heartbeat()
+            return True
+        except Exception:
+            return False
+
+    @property
+    def mode(self) -> str:
+        return self._mode
 
     def upsert(
         self,
@@ -156,18 +183,24 @@ class ChromaVectorStore:
         return list(self._collection.get(include=[])["ids"])
 
 
-_STORES: dict[tuple[str, str], VectorStore] = {}
+_STORES: dict[tuple[str, str, str], VectorStore] = {}
 
 
 def get_vector_store(settings: Settings) -> VectorStore:
-    backend = settings.vector_store.backend.lower()
-    key = (backend, settings.vector_store.collection)
+    vs = settings.vector_store
+    backend = vs.backend.lower()
+    mode = "http" if vs.chroma_host else "persistent"
+    key = (backend, vs.collection, f"{mode}:{vs.chroma_host or vs.chroma_path}")
     if key not in _STORES:
         if backend == "memory":
             _STORES[key] = MemoryVectorStore()
         elif backend == "chroma":
             _STORES[key] = ChromaVectorStore(
-                settings.vector_store.chroma_path, settings.vector_store.collection
+                collection=vs.collection,
+                path=vs.chroma_path,
+                host=vs.chroma_host,
+                port=vs.chroma_port,
+                ssl=vs.chroma_ssl,
             )
         else:
             raise ValueError(f"未支持的向量库后端: {backend}")

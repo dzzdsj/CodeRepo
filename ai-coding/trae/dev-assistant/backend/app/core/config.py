@@ -76,6 +76,10 @@ class VectorStoreSettings(BaseModel):
     backend: str = "memory"
     chroma_path: str = "./.chroma"
     collection: str = "dev_assistant_chunks"
+    # HTTP 模式：设置 chroma_host 后走远程服务，否则用本地 PersistentClient
+    chroma_host: str | None = None
+    chroma_port: int = Field(default=8001, ge=1, le=65535)
+    chroma_ssl: bool = False
 
 
 class SchedulerSettings(BaseModel):

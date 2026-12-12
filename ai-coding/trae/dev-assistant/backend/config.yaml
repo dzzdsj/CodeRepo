@@ -58,6 +58,10 @@ vector_store:
   backend: chroma
   chroma_path: ./.chroma
   collection: dev_assistant_chunks
+  # HTTP 模式：设置 chroma_host 后走远程 chroma run 服务；留空则用本地持久化
+  chroma_host: null
+  chroma_port: 8001
+  chroma_ssl: false
 scheduler:
   enabled: true
   hour: 2
