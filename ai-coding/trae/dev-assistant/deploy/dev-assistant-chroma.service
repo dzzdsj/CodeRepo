@@ -1,0 +1,19 @@
+[Unit]
+Description=Chroma vector database for dev-assistant
+After=network.target
+
+[Service]
+Type=simple
+User=devassistant
+Group=devassistant
+# 数据目录需提前创建并授权：mkdir -p /data/dev-assistant/chroma && chown devassistant:...
+ExecStart=/opt/dev-assistant/backend/.venv/bin/chroma run --host 127.0.0.1 --port 8001 --path /data/dev-assistant/chroma
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

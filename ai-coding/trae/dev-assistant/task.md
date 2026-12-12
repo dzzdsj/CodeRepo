@@ -92,7 +92,7 @@ M4 闭环、统计与优化（M4-01/02 依赖 M2-09；M4-04/05 依赖 M2、M3 �
 | M0-03 | MySQL 8 初始化：建库、DDL、ngram 参数、种子账号 | 架构基础 | - | P0 | 15 张业务表创建成功（与模型一致）；`ngram_token_size=2` 生效、`ft_chunks_content` 全文索引存在；可用种子账号登录 | `[x]` |
 | M0-04 | 公共横切：统一响应体与错误码、JSON 日志 + trace id、限流中间件、脱敏工具、加密工具（AES-GCM/bcrypt） | FR-23、NFR-03/05 | M0-01 | P0 | 错误码与第 6.7 节一致；日志含 trace id；加解密单测通过 | `[x]` |
 | M0-05 | LLM Provider 层：`LLMProvider` 抽象 + Mock + OpenAI 兼容适配器，覆盖 chat / chat_stream / embedding / rerank | 架构基础 | M0-01 | P0 | Mock 下流式输出可用；切换配置不改业务代码 | `[x]` |
-| M0-06 | 部署物料：`.env.example`、nginx.conf（SSE 关闭 buffering）、systemd unit、部署步骤说明 | NFR-02 | M0-01、M0-02 | P0 | 内网服务器按文档可拉起前后端并访问 | `[ ]` |
+| M0-06 | 部署物料：`.env.example`、nginx.conf（SSE 关闭 buffering）、systemd unit、部署步骤说明 | NFR-02 | M0-01、M0-02 | P0 | 内网服务器按文档可拉起前后端并访问 | `[x]` |
 | M0-07 | Chroma 单节点服务与 VectorStore 客户端封装：pip 安装 chromadb、`chroma run` 服务、健康检查、collection 初始化（cosine）、HTTP 客户端封装与配置切换 | 架构基础 | M0-01、M0-05 | P0 | 服务可启动并通过健康检查；能写入并查询到一条向量 | `[x]` |
 
 ### M1 账号与知识底座

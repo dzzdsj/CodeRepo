@@ -1,0 +1,25 @@
+[Unit]
+Description=dev-assistant FastAPI backend
+After=network.target mysql.service dev-assistant-chroma.service
+Wants=dev-assistant-chroma.service
+
+[Service]
+Type=simple
+User=devassistant
+Group=devassistant
+WorkingDirectory=/opt/dev-assistant/backend
+EnvironmentFile=/opt/dev-assistant/deploy/.env
+# 虚拟环境内 uvicorn；workers 按 CPU 核数调整
+ExecStart=/opt/dev-assistant/backend/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+Restart=on-failure
+RestartSec=5
+# 优雅停止超时（SSE 长连接）
+TimeoutStopSec=30
+KillSignal=SIGTERM
+
+# 安全加固
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
