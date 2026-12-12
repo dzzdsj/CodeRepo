@@ -89,7 +89,7 @@ M4 闭环、统计与优化（M4-01/02 依赖 M2-09；M4-04/05 依赖 M2、M3 �
 | --- | --- | --- | --- | --- | --- | --- |
 | M0-01 | 后端工程骨架：目录结构、配置加载（YAML + env 覆盖）、`/api/v1/health`、统一响应与异常处理 | 架构基础 | - | P0 | 本地启动后 health 返回 ok；改 env 可覆盖配置且无需改代码 | `[x]` |
 | M0-02 | 前端工程骨架：Vue3 + Vite + TS + Element Plus + Pinia + Router、主布局、路由守卫 | 架构基础 | - | P0 | `npm run build` 通过；未登录访问受保护路由跳转 /login | `[x]` |
-| M0-03 | MySQL 8 初始化：建库、DDL、ngram 参数、种子账号 | 架构基础 | - | P0 | 16 张表创建成功；`ngram_token_size=2` 生效、`ft_chunks_content` 全文索引存在；可用种子账号登录 | `[ ]` |
+| M0-03 | MySQL 8 初始化：建库、DDL、ngram 参数、种子账号 | 架构基础 | - | P0 | 15 张业务表创建成功（与模型一致）；`ngram_token_size=2` 生效、`ft_chunks_content` 全文索引存在；可用种子账号登录 | `[x]` |
 | M0-04 | 公共横切：统一响应体与错误码、JSON 日志 + trace id、限流中间件、脱敏工具、加密工具（AES-GCM/bcrypt） | FR-23、NFR-03/05 | M0-01 | P0 | 错误码与第 6.7 节一致；日志含 trace id；加解密单测通过 | `[x]` |
 | M0-05 | LLM Provider 层：`LLMProvider` 抽象 + Mock + OpenAI 兼容适配器，覆盖 chat / chat_stream / embedding / rerank | 架构基础 | M0-01 | P0 | Mock 下流式输出可用；切换配置不改业务代码 | `[x]` |
 | M0-06 | 部署物料：`.env.example`、nginx.conf（SSE 关闭 buffering）、systemd unit、部署步骤说明 | NFR-02 | M0-01、M0-02 | P0 | 内网服务器按文档可拉起前后端并访问 | `[ ]` |
