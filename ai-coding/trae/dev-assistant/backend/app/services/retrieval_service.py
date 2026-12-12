@@ -9,10 +9,12 @@ from app.core.config import Settings
 from app.models.chunk import Chunk
 from app.models.document import Document
 from app.providers.factory import get_embedding_provider, get_rerank_provider
+from app.services.hot_cache import cache_embedding, get_cached_embedding
 from app.services.vector_store import get_vector_store
 
 _KEYWORD_PART_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]+")
 _LIKE_CANDIDATE_LIMIT = 1000
+_MAX_CANDIDATE_K = 100
 
 FALLBACK_MESSAGE = "未找到相关内容，以下为相近条目："
 EMPTY_FALLBACK_MESSAGE = "未找到相关内容，未检索到相近条目。"
@@ -61,6 +63,26 @@ def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _embed_query(settings: Settings, query: str) -> list[float]:
+    key = (
+        settings.provider.embedding_provider,
+        settings.provider.embedding_model,
+        settings.provider.embedding_dim,
+        query,
+    )
+    cached = get_cached_embedding(key)
+    if cached is not None:
+        return cached
+    embedding = get_embedding_provider(settings).embed([query])[0]
+    cache_embedding(
+        key,
+        embedding,
+        ttl_seconds=settings.retrieval.cache_ttl_seconds,
+        max_entries=settings.retrieval.cache_max_entries,
+    )
+    return embedding
+
+
 def vector_search(
     db: Session,
     settings: Settings,
@@ -68,8 +90,7 @@ def vector_search(
     top_k: int,
     filters: dict[str, Any] | None = None,
 ) -> list[tuple[int, float]]:
-    provider = get_embedding_provider(settings)
-    embedding = provider.embed([query])[0]
+    embedding = _embed_query(settings, query)
     raw = get_vector_store(settings).query(embedding, top_k=top_k, where=filters or None)
     hits: list[tuple[int, float]] = []
     for item in raw:
@@ -213,6 +234,9 @@ def search(
     if not normalized_query:
         return []
     limit = top_k or settings.retrieval.top_k
+    candidate_limit = min(
+        limit * settings.retrieval.candidate_multiplier, _MAX_CANDIDATE_K
+    )
 
     scores: dict[int, dict[str, float]] = {}
 
@@ -220,9 +244,13 @@ def search(
         entry = scores.setdefault(chunk_id, {"vector": 0.0, "keyword": 0.0})
         entry[key] = max(entry[key], score)
 
-    for chunk_id, score in vector_search(db, settings, normalized_query, limit, filters):
+    for chunk_id, score in vector_search(
+        db, settings, normalized_query, candidate_limit, filters
+    ):
         record(chunk_id, "vector", score)
-    for chunk_id, score in keyword_search(db, settings, normalized_query, limit, filters):
+    for chunk_id, score in keyword_search(
+        db, settings, normalized_query, candidate_limit, filters
+    ):
         record(chunk_id, "keyword", score)
 
     hits = _hydrate(db, settings, scores, filters)
@@ -247,7 +275,8 @@ def rerank(
         return hits
     for hit, score in zip(candidates, scores):
         hit.rerank_score = max(0.0, min(1.0, float(score)))
-        hit.score = hit.rerank_score
+        weight = settings.retrieval.rerank_weight
+        hit.score = round(hit.score * (1 - weight) + hit.rerank_score * weight, 6)
     candidates.sort(key=lambda item: item.score, reverse=True)
     return candidates + hits[limit:]
 

@@ -215,6 +215,17 @@ class ChatOrchestrator:
 - 关键词：`SELECT id, content FROM chunks WHERE MATCH(content) AGAINST (? IN NATURAL LANGUAGE MODE) LIMIT k`；`chunks` 表建 `FULLTEXT KEY ft_chunks_content (content) WITH PARSER ngram`。
 - 分词说明：`ngram_token_size` 默认 2（实例级参数，需在 my.cnf 配置并重启）；中文短词或英文标识符检索效果不足时回退 `LIKE '%kw%'`（可配置开关）。
 - 过滤条件：`system` / `doc_type` / `document_id` 等过滤走 MySQL 元数据表（`documents`、`chunks`），或走 Chroma `where` 条件（元数据中冗余 `system`、`doc_type`、`document_id`）。
+- 候选放大：向量与关键词各路按 `top_k × candidate_multiplier` 召回（上限 100），融合后仍截断为 `top_k`，在上下文长度不变的前提下提升召回率。
+- 查询向量缓存：同一查询文本按 `provider + model + dim + query` 做 TTL + LRU 缓存（默认 60 秒 / 512 条），减少重复 embedding 调用；`cache_ttl_seconds=0` 可关闭。
+- 重排融合：`score = 融合分 × (1 - rerank_weight) + 重排分 × rerank_weight`（默认 0.3），避免重排噪声完全覆盖混合召回信号。
+- 调优结论（评测集 v1，30 条用例，12 篇语料，本地 mock 模型）：
+
+| 版本 | 向量/关键词权重 | 重排权重 | 阈值 | 命中率@1 | 命中率@3 | MRR |
+| --- | --- | --- | --- | --- | --- | --- |
+| 基线 | 0.7 / 0.3 | 1.0（覆盖） | 0.4 | 53.33% | 73.33% | 0.6633 |
+| 调优后 | 0.2 / 0.8 | 0.3（融合） | 0.3 | 93.33% | 100.00% | 0.9667 |
+
+- 说明：本地 mock embedding/rerank 下关键词召回更可靠，故权重向关键词倾斜；接入真实语义模型后应复跑 `python -m evaluation --baseline` 再决定是否回调权重。引用准确率依赖真实 chat 模型产生 `[n]` 引用，mock 下报告显示「跳过」，不作为本地验收依据；当前语料单篇均小于 `chunk_size`，调整切分参数对本评测集无影响。
 - 融合：`score = w1 * (1 - vector_distance) + w2 * keyword_score`，`w1=0.7, w2=0.3`（可配置）。
 - 去重：按 `chunk_id` 合并，取最高分。
 - 重排：若 Provider 支持 rerank 则调用；否则跳过，保持融合顺序。
@@ -422,6 +433,10 @@ SyncService.sync(source_id):
 
 - `feedback` 记录用户对单条消息的反馈（up/down/correction + 原因 + 文本）。
 - `unanswerable_pool` 记录未命中问题，管理员可批量处理。
+- 入池时机：问答检索判定兜底（无可靠结果）时自动写入，`status=pending`，同一条助手消息幂等（重复记录复用既有条目）。
+- 状态流转：`pending → handling`（标记处理中）或直接 `resolved`（补齐知识源后闭环）；非 `pending` 记录 `handled_by/handled_at`；`resolved` 可关联 `resolved_source_id`；重新打开回 `pending` 时清空处理人与关联知识源。
+- 反馈统计：按反馈类型（up/down/correction）与原因标签聚合，支持日期范围。
+- 纠错明细：列出 `correction` 反馈并带出原问题、原答案、原因与补充说明；答案侧标记「待改进」由纠错反馈推导，不额外修改 `messages` 表结构。
 
 ---
 
@@ -437,6 +452,13 @@ SyncService.sync(source_id):
 - 未命中 TopN 问题
 - 试调用成功率、平均耗时、TopN 失败接口
 
+**实现说明**：
+- 统计日按 `SCHEDULER_TIMEZONE` 的 00:00–23:59:59 换算为 UTC 区间查询，与数据库存储口径一致。
+- 口径：问答量取当日 `messages.role=user` 条数；活跃用户取当日有消息的会话去重用户数；满意度 = `up/(up+down)`；未命中取当日入池条数；试调用成功率 = 2xx 审计数 / 当日审计总数（无数据记 `null`）。
+- 按 `stat_date` 唯一键幂等 upsert，重复聚合不会产生多行。
+- 每日调度在知识源同步任务后 30 分钟执行，默认聚合调度时区下的昨天；管理员可通过手动接口按日期回补。
+- 概览接口默认返回最近 7 天（截至昨天）：总量按明细表实时统计，趋势取 `stats_daily`；未命中与失败接口各取 Top5。
+
 ---
 
 ### 3.10 common 横切模块
@@ -450,6 +472,18 @@ SyncService.sync(source_id):
 | `errors` | 统一异常与错误码（见第 6.7 节） |
 | `ratelimit` | 令牌桶限流（按用户 + 全局） |
 | `desensitize` | 脱敏规则引擎 |
+| `metrics` | 进程内 QPS/延迟/错误率聚合，Prometheus text 输出 |
+
+**指标输出（FR-23）**：`GET /api/v1/metrics`（无需鉴权，仅暴露路由级聚合，不含用户与业务数据），Prometheus text exposition 0.0.4 格式。
+
+| 指标 | 类型 | 标签 | 口径 |
+| --- | --- | --- | --- |
+| `dev_assistant_http_requests_total` | counter | method / path / status | HTTP 请求总数，QPS = `rate(...[1m])` |
+| `dev_assistant_http_errors_total` | counter | method / path | 响应状态 ≥500 的总数，错误率 = errors / requests |
+| `dev_assistant_http_request_duration_seconds_sum` / `_count` | summary | method / path / status | 延迟秒数总和与次数，平均延迟 = sum / count |
+| `dev_assistant_up` | gauge | - | 存活标识，固定为 1 |
+
+`path` 使用路由模板（如 `/api/v1/chat/sessions/{session_id}`）以控制标签基数；抓取端点自身不计入指标。
 
 ---
 
@@ -869,16 +903,28 @@ CREATE TABLE stats_daily (
 #### POST `/api/v1/feedback`
 请求：`{ "message_id": 1, "type": "down", "reason": "inaccurate", "text": "..." }`。
 
-#### GET `/api/v1/feedback/unanswerable?status=&page=&page_size=`
-未命中池（管理员）。
+#### GET `/api/v1/feedback/stats?start_date=&end_date=`
+反馈统计（管理员）。响应 `data`：`{ total, by_type, by_reason, corrections }`。
+
+#### GET `/api/v1/feedback/corrections?start_date=&end_date=&page=&page_size=`
+纠错明细（管理员）。每条包含原问题、原答案（`needs_improvement=true`）、纠错原因、补充说明、反馈人与时间。
+
+#### GET `/api/v1/feedback/unanswerable?status=&keyword=&page=&page_size=`
+未命中池（管理员）。响应 `data`：`{ items, total, page, page_size }`，每条包含问题、状态、处理人、关联知识源、创建/处理时间。
 
 #### PUT `/api/v1/feedback/unanswerable/{id}`
-处理未命中。请求：`{ "status": "resolved", "resolved_source_id": 2 }`。
+处理未命中（管理员）。请求：`{ "status": "resolved", "resolved_source_id": 2 }`；`status` 取 `pending/handling/resolved`，关联知识源不存在时返回 40401。
 
 ### 6.6 stats
 
+#### POST `/api/v1/stats/aggregate?stat_date=2026-12-10`
+手动聚合指定日期统计（管理员，不传默认昨天），用于回补与对账。
+
 #### GET `/api/v1/stats/overview?start_date=&end_date=`
 概览指标。
+
+#### GET `/api/v1/metrics`
+Prometheus 抓取端点，输出请求数、错误数、延迟汇总与存活标识，字段口径见 3.10。
 
 #### GET `/api/v1/stats/unanswerable-top?limit=20`
 未命中 TopN。
@@ -982,6 +1028,14 @@ deploy/
 | `LLM_EMBEDDING_MODEL` | embedding 模型名 | - |
 | `FILE_STORAGE_PATH` | 上传文件目录 | /data/dev-assistant/files |
 | `SYNC_CRON` | 同步 cron 表达式 | 0 2 * * * |
+| `APP__DATABASE__POOL_SIZE` | 数据库连接池大小 | 10 |
+| `APP__DATABASE__MAX_OVERFLOW` | 连接池溢出上限 | 20 |
+| `APP__DATABASE__POOL_RECYCLE` | 连接回收秒数 | 1800 |
+| `APP__RETRIEVAL__CANDIDATE_MULTIPLIER` | 候选召回放大倍数 | 3 |
+| `APP__RETRIEVAL__RERANK_WEIGHT` | 重排分融合权重（0~1） | 0.3 |
+| `APP__RETRIEVAL__THRESHOLD` / `__VECTOR_WEIGHT` / `__KEYWORD_WEIGHT` | 兜底阈值与融合权重 | 0.3 / 0.2 / 0.8 |
+| `APP__RETRIEVAL__CACHE_TTL_SECONDS` | 查询向量缓存 TTL（0 关闭） | 60 |
+| `APP__RETRIEVAL__CACHE_MAX_ENTRIES` | 查询向量缓存条目上限 | 512 |
 
 ### 8.3 部署步骤
 
@@ -999,7 +1053,7 @@ deploy/
 
 | NFR | 实现 |
 | --- | --- |
-| NFR-01 性能 | Chroma HNSW 向量检索 + MySQL ngram 全文检索 + SSE 流式、检索与生成分离 |
+| NFR-01 性能 | Chroma HNSW 向量检索 + MySQL ngram 全文检索 + SSE 流式、检索与生成分离；连接池进程内复用、查询向量 TTL 缓存、候选召回放大 |
 | NFR-02 并发扩展 | 后端无状态多 worker、Nginx 负载均衡、摄入任务独立进程 |
 | NFR-03 安全 | 见第 7 节 |
 | NFR-04 可用性 | 模型降级返回检索结果、单知识源失败隔离、DB 连接池 |

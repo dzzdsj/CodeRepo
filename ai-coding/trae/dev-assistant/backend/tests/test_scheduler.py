@@ -125,6 +125,12 @@ def test_start_scheduler_registers_cron_job(tmp_path, monkeypatch):
         trigger_text = str(job.trigger)
         assert "hour='3'" in trigger_text
         assert "minute='30'" in trigger_text
+
+        stats_job = scheduler.get_job(scheduler_service.STATS_JOB_ID)
+        assert stats_job is not None
+        stats_trigger = str(stats_job.trigger)
+        assert "hour='4'" in stats_trigger
+        assert "minute='0'" in stats_trigger
     finally:
         scheduler_service.stop_scheduler()
         get_settings.cache_clear()

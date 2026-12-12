@@ -87,11 +87,18 @@ class SchedulerSettings(BaseModel):
 
 class RetrievalSettings(BaseModel):
     top_k: int = Field(default=10, ge=1, le=100)
-    threshold: float = Field(default=0.4, ge=0.0, le=1.0)
-    vector_weight: float = Field(default=0.7, ge=0.0, le=1.0)
-    keyword_weight: float = Field(default=0.3, ge=0.0, le=1.0)
+    threshold: float = Field(default=0.3, ge=0.0, le=1.0)
+    vector_weight: float = Field(default=0.2, ge=0.0, le=1.0)
+    keyword_weight: float = Field(default=0.8, ge=0.0, le=1.0)
     rerank_top_n: int = Field(default=6, ge=1, le=100)
+    # 重排分与融合分加权系数：score = 融合分*(1-w) + 重排分*w
+    rerank_weight: float = Field(default=0.3, ge=0.0, le=1.0)
     keyword_like_fallback: bool = True
+    # 向量/关键词各路候选召回倍数，融合后仍按 top_k 截断
+    candidate_multiplier: int = Field(default=3, ge=1, le=10)
+    # 查询向量热点缓存，0 表示关闭
+    cache_ttl_seconds: int = Field(default=60, ge=0, le=3600)
+    cache_max_entries: int = Field(default=512, ge=0, le=10000)
 
 
 class ChatSettings(BaseModel):
@@ -106,12 +113,21 @@ class ProxySettings(BaseModel):
     require_write_confirm: bool = True
 
 
+class DatabaseSettings(BaseModel):
+    pool_size: int = Field(default=10, ge=1, le=100)
+    max_overflow: int = Field(default=20, ge=0, le=100)
+    pool_timeout: float = Field(default=30.0, ge=1.0, le=120.0)
+    pool_recycle: int = Field(default=1800, ge=60)
+    pool_pre_ping: bool = True
+
+
 class Settings(BaseSettings):
     name: str = "dev-assistant"
     version: str = "0.1.0"
     environment: str = "development"
     server: ServerSettings = Field(default_factory=ServerSettings)
     database_url: str = "sqlite:///./dev_assistant.db"
+    database: DatabaseSettings = Field(default_factory=DatabaseSettings)
     security: SecuritySettings = Field(default_factory=SecuritySettings)
     storage: StorageSettings = Field(default_factory=StorageSettings)
     parser: ParserSettings = Field(default_factory=ParserSettings)

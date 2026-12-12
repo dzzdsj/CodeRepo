@@ -5,6 +5,12 @@ server:
   host: 0.0.0.0
   port: 8000
 database_url: sqlite:///./dev_assistant.db
+database:
+  pool_size: 10
+  max_overflow: 20
+  pool_timeout: 30.0
+  pool_recycle: 1800
+  pool_pre_ping: true
 security:
   secret_key: dev-secret-change-me-please-use-32-bytes-at-least-2026
   algorithm: HS256
@@ -59,11 +65,15 @@ scheduler:
   timezone: Asia/Shanghai
 retrieval:
   top_k: 10
-  threshold: 0.4
-  vector_weight: 0.7
-  keyword_weight: 0.3
+  threshold: 0.3
+  vector_weight: 0.2
+  keyword_weight: 0.8
   rerank_top_n: 6
+  rerank_weight: 0.3
   keyword_like_fallback: true
+  candidate_multiplier: 3
+  cache_ttl_seconds: 60
+  cache_max_entries: 512
 chat:
   max_context_tokens: 8000
   history_turns: 10

@@ -8,7 +8,9 @@ from app.models.message import Message
 from app.models.message_citation import MessageCitation
 from app.models.proxy_audit import ProxyAudit
 from app.models.session import ChatSession
+from app.models.stats_daily import StatsDaily
 from app.models.sync_log import SyncLog
+from app.models.unanswerable import UnanswerablePool
 from app.models.user import User
 from app.models.whitelist import WhitelistRule
 
@@ -23,7 +25,9 @@ __all__ = [
     "Message",
     "MessageCitation",
     "ProxyAudit",
+    "StatsDaily",
     "SyncLog",
+    "UnanswerablePool",
     "User",
     "WhitelistRule",
 ]

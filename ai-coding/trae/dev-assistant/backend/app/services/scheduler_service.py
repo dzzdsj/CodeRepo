@@ -5,12 +5,13 @@ from apscheduler.triggers.cron import CronTrigger
 
 from app.core.config import Settings, get_settings
 from app.db.session import SessionLocal, get_engine
-from app.services import knowledge_source_service, vector_reconcile_service
+from app.services import knowledge_source_service, stats_service, vector_reconcile_service
 from app.services.sync_service import sync_source
 
 logger = logging.getLogger(__name__)
 
 SYNC_JOB_ID = "daily-knowledge-sync"
+STATS_JOB_ID = "daily-stats-aggregate"
 
 _scheduler: BackgroundScheduler | None = None
 
@@ -49,6 +50,33 @@ def sync_all_active_sources() -> None:
         db.close()
 
 
+def aggregate_daily_stats() -> None:
+    settings = get_settings()
+    db = SessionLocal(bind=get_engine())
+    try:
+        item = stats_service.aggregate_and_store(db, settings)
+        logger.info(
+            "统计聚合完成 date=%s qa=%s active=%s satisfaction=%s unanswerable=%s invoke=%s",
+            item.stat_date,
+            item.qa_count,
+            item.active_users,
+            item.satisfaction,
+            item.unanswerable_cnt,
+            item.invoke_count,
+        )
+    except Exception:
+        logger.exception("统计聚合任务失败")
+    finally:
+        db.close()
+
+
+def _stats_schedule(settings: Settings) -> tuple[int, int]:
+    """统计任务排在知识源同步后 30 分钟执行。"""
+    total_minutes = settings.scheduler.hour * 60 + settings.scheduler.minute + 30
+    hour, minute = divmod(total_minutes % (24 * 60), 60)
+    return hour, minute
+
+
 def start_scheduler(settings: Settings | None = None) -> BackgroundScheduler | None:
     global _scheduler
 
@@ -72,12 +100,28 @@ def start_scheduler(settings: Settings | None = None) -> BackgroundScheduler | N
         max_instances=1,
         coalesce=True,
     )
+    stats_hour, stats_minute = _stats_schedule(settings)
+    scheduler.add_job(
+        aggregate_daily_stats,
+        CronTrigger(
+            hour=stats_hour,
+            minute=stats_minute,
+            timezone=settings.scheduler.timezone,
+        ),
+        id=STATS_JOB_ID,
+        name="每日统计聚合",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
     scheduler.start()
     _scheduler = scheduler
     logger.info(
-        "知识源定时同步已启动 hour=%s minute=%s timezone=%s",
+        "定时任务已启动 sync=%02d:%02d stats=%02d:%02d timezone=%s",
         settings.scheduler.hour,
         settings.scheduler.minute,
+        stats_hour,
+        stats_minute,
         settings.scheduler.timezone,
     )
     return scheduler

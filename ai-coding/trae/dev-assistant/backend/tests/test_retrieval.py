@@ -114,14 +114,22 @@ def test_fusion_dedupes_and_applies_weights(db_session, settings, monkeypatch):
     hits = retrieval_service.search(db_session, settings, "任意问题", top_k=5)
 
     scores = {hit.chunk_id: hit.score for hit in hits}
+    weights = settings.retrieval
     assert len(hits) == 2
-    assert scores[first] == pytest.approx(0.7 * 0.8 + 0.3 * 0.5)
-    assert scores[second] == pytest.approx(0.3 * 1.0)
+    assert scores[first] == pytest.approx(
+        weights.vector_weight * 0.8 + weights.keyword_weight * 0.5
+    )
+    assert scores[second] == pytest.approx(weights.keyword_weight * 1.0)
 
 
 def test_combined_score_uses_configured_weights(settings):
-    assert retrieval_service.combine_score(1.0, 0.0, settings) == pytest.approx(0.7)
-    assert retrieval_service.combine_score(0.0, 1.0, settings) == pytest.approx(0.3)
+    weights = settings.retrieval
+    assert retrieval_service.combine_score(1.0, 0.0, settings) == pytest.approx(
+        weights.vector_weight
+    )
+    assert retrieval_service.combine_score(0.0, 1.0, settings) == pytest.approx(
+        weights.keyword_weight
+    )
 
 
 def test_weights_overridable_by_env(tmp_path, monkeypatch):

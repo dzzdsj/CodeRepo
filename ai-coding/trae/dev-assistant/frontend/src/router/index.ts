@@ -8,9 +8,11 @@ import {
 import MainLayout from '@/components/MainLayout.vue'
 import { useAuthStore } from '@/stores/auth'
 import ChatView from '@/views/ChatView.vue'
+import FeedbackView from '@/views/FeedbackView.vue'
 import KnowledgeView from '@/views/KnowledgeView.vue'
 import LoginView from '@/views/LoginView.vue'
 import ProxyView from '@/views/ProxyView.vue'
+import StatsView from '@/views/StatsView.vue'
 
 export const routes: RouteRecordRaw[] = [
   {
@@ -44,6 +46,18 @@ export const routes: RouteRecordRaw[] = [
         name: 'knowledge',
         component: KnowledgeView,
         meta: { title: '知识库' },
+      },
+      {
+        path: 'stats',
+        name: 'stats',
+        component: StatsView,
+        meta: { title: '统计' },
+      },
+      {
+        path: 'feedback',
+        name: 'feedback',
+        component: FeedbackView,
+        meta: { title: '未命中处理' },
       },
     ],
   },

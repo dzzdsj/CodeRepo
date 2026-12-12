@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { ChatDotRound, Collection, Connection, SwitchButton } from '@element-plus/icons-vue'
+import {
+  ChatDotRound,
+  Collection,
+  Connection,
+  SwitchButton,
+  TrendCharts,
+  Warning,
+} from '@element-plus/icons-vue'
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -36,6 +43,14 @@ function handleLogout() {
         <el-menu-item index="/knowledge">
           <el-icon><Collection /></el-icon>
           <span>知识库</span>
+        </el-menu-item>
+        <el-menu-item index="/stats">
+          <el-icon><TrendCharts /></el-icon>
+          <span>统计</span>
+        </el-menu-item>
+        <el-menu-item index="/feedback">
+          <el-icon><Warning /></el-icon>
+          <span>未命中</span>
         </el-menu-item>
       </el-menu>
     </el-aside>

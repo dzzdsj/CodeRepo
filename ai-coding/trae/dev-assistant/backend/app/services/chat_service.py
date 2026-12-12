@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import logging
 import re
 from collections.abc import AsyncIterator
 from time import monotonic
@@ -16,7 +17,14 @@ from app.models.message_citation import MessageCitation
 from app.models.session import ChatSession
 from app.models.user import User
 from app.providers.factory import get_chat_provider
-from app.services import context_service, retrieval_service, session_service
+from app.services import (
+    context_service,
+    retrieval_service,
+    session_service,
+    unanswerable_service,
+)
+
+logger = logging.getLogger(__name__)
 
 _CITATION_RE = re.compile(r"\[(\d+)\]")
 DEGRADED_NOTICE = "模型服务暂不可用或响应超时，以下为知识库检索结果，未经过模型总结。"
@@ -178,7 +186,7 @@ async def _answer_stream(
                 for index, hit in enumerate(outcome.related, start=1)
             ]
             answer = f"{outcome.message}\n" + "\n".join(related_lines)
-        _persist_answer(
+        saved = _persist_answer(
             db,
             session_id,
             answer,
@@ -188,6 +196,11 @@ async def _answer_stream(
                 for index, hit in enumerate(outcome.related, start=1)
             ],
         )
+        # 未命中自动入池，失败不影响问答主流程
+        try:
+            unanswerable_service.record(db, question, saved.id)
+        except Exception:
+            logger.exception("未命中问题入池失败")
         yield {"token": answer}
         yield {"done": True, "latency_ms": latency_ms}
         return
