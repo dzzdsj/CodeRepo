@@ -9,6 +9,7 @@ from app.api.v1.endpoints import (
     indexing,
     ingestion,
     knowledge,
+    proxy,
     reconciliation,
     sync,
     upload,
@@ -26,3 +27,4 @@ api_router.include_router(ingestion.router)
 api_router.include_router(indexing.router)
 api_router.include_router(sync.router)
 api_router.include_router(reconciliation.router)
+api_router.include_router(proxy.router)

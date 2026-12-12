@@ -381,6 +381,7 @@ SyncService.sync(source_id):
 - 语义：对 `api_endpoints.summary + description + parameters_text` 做向量检索。
 - 结构化：按 `method/path/system` 精确或前缀匹配。
 - 合并后返回接口详情列表。
+- 实现说明：向量检索仅对 `doc_type=swagger` 的切片执行，按切片首行 `METHOD /path` 归并到接口维度；再与接口文本的关键词匹配按 `vector_weight / keyword_weight` 加权融合。Chroma 不可用或未命中时自动退化为结构化 + 关键词检索。
 
 **示例生成**：
 - 不依赖大模型，直接基于 `api_endpoints.parameters/responses` 用模板渲染，保证准确性与可复现。
@@ -399,7 +400,7 @@ SyncService.sync(source_id):
 
 **写操作保护**：`method` 为 POST/PUT/DELETE 时，前端需二次确认；环境可配置 `allow_methods` 限制仅允许 GET。
 
-**凭证加密**：`AES-256-GCM`，密钥 `ENCRYPTION_KEY`（环境变量，32 字节），nonce 随机生成并与密文同存。
+**凭证加密**：`AES-256-GCM`，密钥 `ENCRYPTION_KEY`（环境变量，32 字节），nonce 随机生成并与密文同存。凭证内容形如 `{ "headers": {...}, "query": {...} }`，仅试调用时解密注入，接口与页面只返回 `credential_masked`。
 
 ---
 
@@ -802,11 +803,20 @@ CREATE TABLE stats_daily (
 #### GET `/api/v1/proxy/endpoints/{id}`
 接口详情。响应 `data`：完整 `api_endpoints` 记录。
 
+#### GET `/api/v1/proxy/endpoints/by-chunk/{chunk_id}`
+按切片反查接口详情，用于问答引用跳转。切片首行需为 `METHOD /path`。
+
 #### POST `/api/v1/proxy/endpoints/{id}/examples`
 请求：`{ "lang": "curl" }`（curl/postman/java/python）。响应 `data`：`{ "code": "..." }`。
 
 #### GET `/api/v1/proxy/environments`
 可用环境列表（不含凭证）。
+
+#### POST `/api/v1/proxy/environments`、PUT `/api/v1/proxy/environments/{id}`、DELETE `/api/v1/proxy/environments/{id}`
+环境 CRUD（管理员）。请求含 `name / base_url / credential / allow_methods / status`；`credential` 只写不读，响应仅返回 `credential_configured` 与 `credential_masked`。
+
+#### GET/POST `/api/v1/proxy/environments/{id}/whitelist`、PUT/DELETE `/api/v1/proxy/whitelist/{rule_id}`
+白名单规则维护（管理员）：`domain + path_pattern + methods`。
 
 #### POST `/api/v1/proxy/endpoints/{id}/invoke`
 试调用。请求：
@@ -882,14 +892,18 @@ CREATE TABLE stats_daily (
 | 401 | 40102 | token 过期 |
 | 403 | 40301 | 无权限（角色不足） |
 | 403 | 40310 | PROXY_WHITELIST_DENIED 试调用被白名单拦截 |
+| 403 | 40311 | PROXY_METHOD_NOT_ALLOWED 环境未放开该请求方法 |
 | 404 | 40401 | 资源不存在 |
 | 409 | 40901 | 资源冲突（如用户名重复） |
 | 413 | 41301 | 文件过大 |
+| 413 | 41302 | PROXY_RESPONSE_TOO_LARGE 试调用响应体超限 |
 | 415 | 41501 | 不支持的文件类型 |
 | 429 | 42901 | 限流 |
 | 500 | 50001 | 服务内部错误 |
 | 502 | 50201 | 模型服务不可用 |
+| 502 | 50202 | PROXY_UPSTREAM_ERROR 试调用上游请求失败 |
 | 504 | 50401 | 模型服务超时 |
+| 504 | 50402 | PROXY_TIMEOUT 试调用超时 |
 
 ---
 
@@ -959,6 +973,8 @@ deploy/
 | `CHROMA_PERSIST_PATH` | Chroma 数据目录（服务端持久化） | /data/dev-assistant/chroma |
 | `JWT_SECRET` | JWT 签名密钥 | - |
 | `ENCRYPTION_KEY` | 凭证加密密钥（32 字节） | - |
+| `PROXY_TIMEOUT` | 试调用超时（秒） | 30 |
+| `PROXY_MAX_RESPONSE_BYTES` | 试调用响应体上限（字节） | 10485760 |
 | `LLM_PROVIDER` | openai_compatible / internal_custom / mock | mock |
 | `LLM_BASE_URL` | 模型网关地址 | - |
 | `LLM_API_KEY` | 模型 API Key | - |

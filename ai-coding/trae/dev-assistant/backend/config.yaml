@@ -9,6 +9,7 @@ security:
   secret_key: dev-secret-change-me-please-use-32-bytes-at-least-2026
   algorithm: HS256
   access_token_expire_minutes: 120
+  encryption_key: dev-encryption-key-change-me-2026
 storage:
   upload_dir: ./uploads
   max_upload_size_mb: 50
@@ -66,5 +67,9 @@ retrieval:
 chat:
   max_context_tokens: 8000
   history_turns: 10
+proxy:
+  timeout: 30
+  max_response_bytes: 10485760
+  require_write_confirm: true
 initial_admin_username: null
 initial_admin_password: null

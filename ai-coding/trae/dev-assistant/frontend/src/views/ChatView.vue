@@ -13,6 +13,7 @@ import {
 import { ElMessage, ElMessageBox } from 'element-plus'
 import 'highlight.js/styles/github.css'
 import { computed, nextTick, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
 import {
   createChatSession,
@@ -24,9 +25,12 @@ import {
 } from '@/api/chat'
 import { submitMessageFeedback } from '@/api/feedback'
 import { getKnowledgeChunk } from '@/api/knowledge'
+import { resolveEndpointByChunk } from '@/api/proxy'
 import type { ChatMessage, ChatSession, Citation, FeedbackType } from '@/types/chat'
 import type { KnowledgeChunk } from '@/types/knowledge'
 import { renderMarkdown } from '@/utils/markdown'
+
+const router = useRouter()
 
 const sessions = ref<ChatSession[]>([])
 const activeSessionId = ref<number | null>(null)
@@ -44,6 +48,7 @@ const citationDialogVisible = ref(false)
 const activeCitation = ref<Citation | null>(null)
 const citationChunk = ref<KnowledgeChunk | null>(null)
 const citationLoading = ref(false)
+const citationEndpointId = ref<number | null>(null)
 
 const feedbackDialogVisible = ref(false)
 const feedbackTarget = ref<ChatMessage | null>(null)
@@ -378,15 +383,33 @@ async function openCitation(citation: Citation | undefined, refNo: number) {
   }
   activeCitation.value = citation
   citationChunk.value = null
+  citationEndpointId.value = null
   citationDialogVisible.value = true
   citationLoading.value = true
   try {
     citationChunk.value = await getKnowledgeChunk(citation.chunk_id)
+    if (citationChunk.value.metadata?.doc_type === 'swagger') {
+      try {
+        const endpoint = await resolveEndpointByChunk(citation.chunk_id)
+        citationEndpointId.value = endpoint.id
+      } catch {
+        citationEndpointId.value = null
+      }
+    }
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
     citationLoading.value = false
   }
+}
+
+function openCitationEndpoint() {
+  if (citationEndpointId.value === null) {
+    return
+  }
+  const endpointId = citationEndpointId.value
+  citationDialogVisible.value = false
+  void router.push({ name: 'proxy', query: { endpointId: String(endpointId) } })
 }
 
 async function sendFeedback(
@@ -653,6 +676,9 @@ onMounted(async () => {
           :image-size="60"
         />
       </div>
+      <template v-if="citationEndpointId !== null" #footer>
+        <el-button type="primary" @click="openCitationEndpoint">查看接口详情</el-button>
+      </template>
     </el-dialog>
 
     <el-dialog

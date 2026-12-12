@@ -23,6 +23,8 @@ class SecuritySettings(BaseModel):
     secret_key: str = "dev-secret-change-me-please-use-32-bytes-at-least-2026"
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 120
+    # 联调环境凭证加密密钥，生产环境通过 APP__SECURITY__ENCRYPTION_KEY 注入
+    encryption_key: str = "dev-encryption-key-change-me-2026"
 
 
 class StorageSettings(BaseModel):
@@ -97,6 +99,13 @@ class ChatSettings(BaseModel):
     history_turns: int = Field(default=10, ge=1, le=50)
 
 
+class ProxySettings(BaseModel):
+    timeout: float = Field(default=30.0, ge=1.0, le=120.0)
+    max_response_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
+    # 写操作需前端二次确认，默认开启
+    require_write_confirm: bool = True
+
+
 class Settings(BaseSettings):
     name: str = "dev-assistant"
     version: str = "0.1.0"
@@ -111,6 +120,7 @@ class Settings(BaseSettings):
     scheduler: SchedulerSettings = Field(default_factory=SchedulerSettings)
     retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
     chat: ChatSettings = Field(default_factory=ChatSettings)
+    proxy: ProxySettings = Field(default_factory=ProxySettings)
     initial_admin_username: str | None = None
     initial_admin_password: str | None = None
 
