@@ -121,6 +121,16 @@ class DatabaseSettings(BaseModel):
     pool_pre_ping: bool = True
 
 
+class RateLimitSettings(BaseModel):
+    enabled: bool = True
+    # 问答：用户 60 次/分钟，全局 200 次/分钟
+    chat_per_user_per_minute: int = Field(default=60, ge=1, le=10000)
+    chat_global_per_minute: int = Field(default=200, ge=1, le=100000)
+    # 试调用：用户 30 次/分钟，全局 100 次/分钟
+    proxy_per_user_per_minute: int = Field(default=30, ge=1, le=10000)
+    proxy_global_per_minute: int = Field(default=100, ge=1, le=100000)
+
+
 class Settings(BaseSettings):
     name: str = "dev-assistant"
     version: str = "0.1.0"
@@ -137,6 +147,7 @@ class Settings(BaseSettings):
     retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
     chat: ChatSettings = Field(default_factory=ChatSettings)
     proxy: ProxySettings = Field(default_factory=ProxySettings)
+    ratelimit: RateLimitSettings = Field(default_factory=RateLimitSettings)
     initial_admin_username: str | None = None
     initial_admin_password: str | None = None
 

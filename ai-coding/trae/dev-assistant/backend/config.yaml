@@ -81,5 +81,11 @@ proxy:
   timeout: 30
   max_response_bytes: 10485760
   require_write_confirm: true
+ratelimit:
+  enabled: true
+  chat_per_user_per_minute: 60
+  chat_global_per_minute: 200
+  proxy_per_user_per_minute: 30
+  proxy_global_per_minute: 100
 initial_admin_username: null
 initial_admin_password: null
